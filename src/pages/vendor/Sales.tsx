@@ -9,6 +9,8 @@ export default function Sales() {
   const store = useStore();
   const [tickets, setTickets] = useState<any[]>([]);
   const [totalPayouts, setTotalPayouts] = useState(0);
+  const [payouts020, setPayouts020] = useState(0);
+  const [payouts025, setPayouts025] = useState(0);
   const [loading, setLoading] = useState(false);
   
   // Rango de fechas por defecto: Hoy
@@ -20,7 +22,7 @@ export default function Sales() {
     try {
       const { data, error } = await supabase
         .from('tickets')
-        .select('*')
+        .select('*, ticket_numbers(amount)')
         .eq('vendor_id', store.currentUser?.username || 'vendedor_desconocido')
         .gte('created_at', getStartOfDayUTC(startDate))
         .lte('created_at', getEndOfDayUTC(endDate))
@@ -34,12 +36,39 @@ export default function Sales() {
         if (activeIds.length > 0) {
           const { data: payoutsData } = await supabase
             .from('payouts')
-            .select('amount')
+            .select('amount, ticket_id')
             .in('ticket_id', activeIds);
-          const pTotal = (payoutsData || []).reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+          
+          let pTotal = 0;
+          let p020 = 0;
+          let p025 = 0;
+
+          // Build local map for payouts modality
+          const localModMap: Record<string, '0.20' | '0.25'> = {};
+          data.filter(t => t.status !== 'cancelled').forEach(t => {
+            const amt = parseFloat(t.total_amount || '0');
+            const numbers = t.ticket_numbers || [];
+            const viles = numbers.reduce((sum: number, tn: any) => sum + (parseFloat(tn.amount) || 0), 0) || 1;
+            localModMap[t.id] = (amt / viles) >= 0.235 ? '0.25' : '0.20';
+          });
+
+          (payoutsData || []).forEach(p => {
+            const pAmt = parseFloat(p.amount) || 0;
+            pTotal += pAmt;
+            if (localModMap[p.ticket_id] === '0.25') {
+              p025 += pAmt;
+            } else {
+              p020 += pAmt;
+            }
+          });
+
           setTotalPayouts(pTotal);
+          setPayouts020(p020);
+          setPayouts025(p025);
         } else {
           setTotalPayouts(0);
+          setPayouts020(0);
+          setPayouts025(0);
         }
       } else {
         console.error("Supabase Error:", error);
@@ -56,8 +85,32 @@ export default function Sales() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const totalSales = tickets.filter(t => t.status !== 'cancelled').reduce((acc, t) => acc + (parseFloat(t.total_amount) || 0), 0);
-  const activeCount = tickets.filter(t => t.status !== 'cancelled').length;
+  let sales020 = 0;
+  let sales025 = 0;
+  let tickets020 = 0;
+  let tickets025 = 0;
+  const ticketModalityMap: Record<string, '0.20' | '0.25'> = {};
+
+  const validTickets = tickets.filter(t => t.status !== 'cancelled');
+  validTickets.forEach(t => {
+    const amt = parseFloat(t.total_amount || '0');
+    const numbers = t.ticket_numbers || [];
+    const viles = numbers.reduce((sum: number, tn: any) => sum + (parseFloat(tn.amount) || 0), 0) || 1;
+    const isQuarter = (amt / viles) >= 0.235;
+    const mod = isQuarter ? '0.25' : '0.20';
+    ticketModalityMap[t.id] = mod;
+
+    if (mod === '0.25') {
+      sales025 += amt;
+      tickets025 += 1;
+    } else {
+      sales020 += amt;
+      tickets020 += 1;
+    }
+  });
+
+  const totalSales = sales020 + sales025;
+  const activeCount = validTickets.length;
   const cancelledCount = tickets.filter(t => t.status === 'cancelled').length;
   const commissionPerc = store.currentUser?.commission || 0;
   const commissionCalculated = totalSales * (commissionPerc / 100);
@@ -75,10 +128,14 @@ Cajero: ${vendorName.toUpperCase()}
 Fecha Emisión: ${nowStr}
 Rango: ${startDate} al ${endDate}
 --------------------------------
+DESGLOSE POR MODALIDAD:
+Venta $0.20 (${tickets020} tks):  $${sales020.toFixed(2)}
+Venta $0.25 (${tickets025} tks):  $${sales025.toFixed(2)}
+--------------------------------
+TOTAL VENTA BRUTA:  $${totalSales.toFixed(2)}
 Tickets Válidos:    ${activeCount}
 Tickets Anulados:   ${cancelledCount}
 --------------------------------
-Venta Bruta:        $${totalSales.toFixed(2)}
 Comisión (${commissionPerc}%):   -$${commissionCalculated.toFixed(2)}
 Premios Pagados:   -$${totalPayouts.toFixed(2)}
 --------------------------------
@@ -162,17 +219,50 @@ TOTAL A ENTREGAR:   $${totalNet.toFixed(2)}
       ) : (
         <>
           {/* TABLA DE RESULTADOS */}
-          <div className="surface flex-col gap-1 text-white p-3 rounded-lg border border-slate-700 bg-slate-900 shadow-md">
-            <h3 className="text-teal-400 font-bold mb-1 text-xs uppercase tracking-wide border-b border-slate-700 pb-1">Resultados Consolidado</h3>
-            
-            <div className="flex justify-between items-center text-sm">
-               <span className="text-gray-300">Total Vendido:</span>
-               <span className="font-bold text-white">${totalSales.toFixed(2)}</span>
+          <div className="surface flex-col gap-2 text-white p-3.5 rounded-xl border border-slate-700 bg-slate-900 shadow-md">
+            <div className="flex justify-between items-center border-b border-slate-700 pb-1.5 mb-1">
+              <h3 className="text-teal-400 font-bold text-xs uppercase tracking-wide">
+                Resultados Consolidado
+              </h3>
+              <span className="text-[11px] text-gray-400 font-mono">
+                {activeCount} tks válidos {cancelledCount > 0 && `· ${cancelledCount} anulados`}
+              </span>
+            </div>
+
+            {/* Desglose por Modalidad (Separado) */}
+            <div className="grid grid-cols-2 gap-2 my-1">
+              <div className="bg-sky-950/40 border border-sky-800/60 rounded-lg p-2.5 flex flex-col justify-between">
+                <div className="flex items-center justify-between text-xs text-sky-400 font-bold uppercase mb-0.5">
+                  <span>Modalidad $0.20</span>
+                  <span className="text-[10px] bg-sky-900/60 px-1.5 py-0.5 rounded text-sky-200 font-mono">{tickets020} tks</span>
+                </div>
+                <div className="text-lg font-black text-white">${sales020.toFixed(2)}</div>
+                {payouts020 > 0 && (
+                  <div className="text-[10px] text-gray-400 mt-0.5">Premios: <span className="text-red-400 font-semibold">-${payouts020.toFixed(2)}</span></div>
+                )}
+              </div>
+
+              <div className="bg-purple-950/40 border border-purple-800/60 rounded-lg p-2.5 flex flex-col justify-between">
+                <div className="flex items-center justify-between text-xs text-purple-400 font-bold uppercase mb-0.5">
+                  <span>Modalidad $0.25</span>
+                  <span className="text-[10px] bg-purple-900/60 px-1.5 py-0.5 rounded text-purple-200 font-mono">{tickets025} tks</span>
+                </div>
+                <div className="text-lg font-black text-white">${sales025.toFixed(2)}</div>
+                {payouts025 > 0 && (
+                  <div className="text-[10px] text-gray-400 mt-0.5">Premios: <span className="text-red-400 font-semibold">-${payouts025.toFixed(2)}</span></div>
+                )}
+              </div>
+            </div>
+
+            {/* Total Venta Consolidada (Junto) */}
+            <div className="flex justify-between items-center text-sm pt-1 border-t border-slate-800">
+               <span className="text-gray-200 font-bold">Total Venta Bruta (0.20 + 0.25):</span>
+               <span className="font-extrabold text-white text-base">${totalSales.toFixed(2)}</span>
             </div>
 
             <div className="flex justify-between items-center text-sm">
                <span className="text-gray-300">Comisión ({commissionPerc}%):</span>
-               <span className="font-bold text-yellow-500">${commissionCalculated.toFixed(2)}</span>
+               <span className="font-bold text-yellow-500">-${commissionCalculated.toFixed(2)}</span>
             </div>
 
             {totalPayouts > 0 && (
@@ -182,15 +272,15 @@ TOTAL A ENTREGAR:   $${totalNet.toFixed(2)}
               </div>
             )}
 
-            <div className="flex justify-between items-center text-base mt-1 pt-1 border-t border-slate-700">
-               <span className="text-gray-300 font-bold">Total a Entregar:</span>
-               <span className={`font-bold ${totalNet >= 0 ? 'text-teal-400' : 'text-red-400'}`}>${totalNet.toFixed(2)}</span>
+            <div className="flex justify-between items-center text-base mt-1 pt-1.5 border-t border-slate-700">
+               <span className="text-gray-200 font-bold">Total a Entregar:</span>
+               <span className={`font-black text-lg ${totalNet >= 0 ? 'text-teal-400' : 'text-red-400'}`}>${totalNet.toFixed(2)}</span>
             </div>
 
             <button
               onClick={handlePrintReport}
               disabled={tickets.length === 0}
-              className="w-full bg-slate-800 hover:bg-slate-700 active:bg-slate-600 border border-teal-500/50 text-teal-300 font-bold p-2.5 rounded-lg flex justify-center items-center gap-2 mt-3 transition-colors disabled:opacity-50"
+              className="w-full bg-slate-800 hover:bg-slate-700 active:bg-slate-600 border border-teal-500/50 text-teal-300 font-bold p-2.5 rounded-lg flex justify-center items-center gap-2 mt-2 transition-colors disabled:opacity-50"
             >
               <Printer size={16} /> Imprimir Corte de Caja
             </button>
@@ -202,7 +292,12 @@ TOTAL A ENTREGAR:   $${totalNet.toFixed(2)}
                 {tickets.map(t => (
                   <div key={t.id} className="surface flex-col gap-sm" style={{ padding: 'var(--spacing-md)', opacity: t.status === 'cancelled' ? 0.6 : 1, backgroundColor: '#1e293b', borderRadius: '8px' }}>
                      <div className="flex justify-between items-center" style={{ borderBottom: '1px solid #334155', paddingBottom: '0.5rem' }}>
-                        <span className="text-bold text-white" style={{ fontSize: '0.9rem' }}>{t.id.split('-')[0] || t.id}</span>
+                        <div className="flex items-center gap-2">
+                           <span className="text-bold text-white" style={{ fontSize: '0.9rem' }}>{t.id.split('-')[0] || t.id}</span>
+                           <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${ticketModalityMap[t.id] === '0.25' ? 'bg-purple-900/60 text-purple-300 border border-purple-700/50' : 'bg-sky-900/60 text-sky-300 border border-sky-700/50'}`}>
+                              ${ticketModalityMap[t.id] || '0.20'}
+                           </span>
+                        </div>
                         <span className={t.status === 'cancelled' ? 'text-red-400 font-bold' : 'text-teal-400 font-bold'}>
                           ${parseFloat(t.total_amount).toFixed(2)}
                         </span>
