@@ -969,11 +969,19 @@ export default function POS() {
           </div>
           <div className="flex items-center gap-2 w-full">
              <select 
-               className={`${selectBg} text-sm lg:text-lg font-bold font-mono tracking-wide rounded p-2 lg:p-3 outline-none w-[140px] lg:w-[200px]`}
+               className={`${selectBg} text-sm lg:text-lg font-bold font-mono tracking-wide rounded p-2 lg:p-3 outline-none w-[140px] lg:w-[200px] cursor-pointer`}
+               onClick={() => {
+                  if (store.selectedLotteries.length > 0) {
+                     store.clearLotteries();
+                  }
+               }}
                onChange={(e) => {
                   if (e.target.value) {
                      const selectedLotto = lotteries.find(l => l.id === e.target.value);
-                     if (selectedLotto) store.toggleLottery(selectedLotto);
+                     if (selectedLotto) {
+                        store.clearLotteries();
+                        store.toggleLottery(selectedLotto);
+                     }
                      e.target.value = ""; 
                   }
                }}
@@ -989,9 +997,18 @@ export default function POS() {
              <div className="flex-1 flex gap-1 lg:gap-2 overflow-x-auto no-scrollbar pb-1">
                {store.selectedLotteries.length === 0 && <span className="text-xs lg:text-base text-gray-500 italic mt-2">Ninguno...</span>}
                {store.selectedLotteries.map(lotto => (
-                   <div key={lotto.id} className="bg-teal-700 text-white text-[11px] lg:text-sm px-2 py-1 lg:px-3 lg:py-2 flex items-center gap-2 rounded font-bold whitespace-nowrap mt-1 shadow-sm">
+                   <div 
+                     key={lotto.id} 
+                     onClick={() => store.toggleLottery(lotto)}
+                     className="bg-teal-700 active:bg-teal-800 cursor-pointer text-white text-[11px] lg:text-sm px-2 py-1 lg:px-3 lg:py-2 flex items-center gap-2 rounded font-bold whitespace-nowrap mt-1 shadow-sm transition-all"
+                     title="Toca para deseleccionar"
+                   >
                      <span>{lotto.name} {formatLotteryTime(lotto.hour, lotto.minute)}</span>
-                     <button onClick={() => store.toggleLottery(lotto)} className="text-teal-200 active:text-white bg-teal-800/50 rounded-full p-[2px] lg:p-1">
+                     <button 
+                       type="button" 
+                       onClick={(e) => { e.stopPropagation(); store.toggleLottery(lotto); }} 
+                       className="text-teal-200 active:text-white bg-teal-800/50 rounded-full p-[2px] lg:p-1"
+                     >
                        <X size={14} />
                      </button>
                    </div>

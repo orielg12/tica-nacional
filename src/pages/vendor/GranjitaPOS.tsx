@@ -351,11 +351,19 @@ export default function GranjitaPOS() {
           </div>
           <div className="flex items-center gap-2 w-full">
             <select
-              className={`${selectBg} text-sm font-bold rounded p-2 outline-none w-[150px] flex-none`}
+              className={`${selectBg} text-sm font-bold rounded p-2 outline-none w-[150px] flex-none cursor-pointer`}
+              onClick={() => {
+                if (store.selectedLotteries.length > 0) {
+                  store.clearLotteries();
+                }
+              }}
               onChange={(e) => {
                 if (e.target.value) {
                   const l = lotteries.find(l => l.id === e.target.value);
-                  if (l) store.toggleLottery(l);
+                  if (l) {
+                    store.clearLotteries();
+                    store.toggleLottery(l);
+                  }
                   e.target.value = "";
                 }
               }}
@@ -370,9 +378,18 @@ export default function GranjitaPOS() {
             <div className="flex-1 flex gap-1 overflow-x-auto no-scrollbar pb-1">
               {store.selectedLotteries.length === 0 && <span className="text-xs text-gray-500 italic mt-2">Ninguno...</span>}
               {store.selectedLotteries.map(lotto => (
-                <div key={lotto.id} className="bg-teal-700 text-white text-[11px] px-2 py-1 flex items-center gap-2 rounded font-bold whitespace-nowrap mt-1 shadow-sm">
+                <div 
+                  key={lotto.id} 
+                  onClick={() => store.toggleLottery(lotto)}
+                  className="bg-teal-700 active:bg-teal-800 cursor-pointer text-white text-[11px] px-2 py-1 flex items-center gap-2 rounded font-bold whitespace-nowrap mt-1 shadow-sm transition-all"
+                  title="Toca para deseleccionar"
+                >
                   <span>{lotto.name} {formatLotteryTime(lotto.hour, lotto.minute)}</span>
-                  <button onClick={() => store.toggleLottery(lotto)} className="text-teal-200 active:text-white bg-teal-800/50 rounded-full p-[2px]">
+                  <button 
+                    type="button" 
+                    onClick={(e) => { e.stopPropagation(); store.toggleLottery(lotto); }} 
+                    className="text-teal-200 active:text-white bg-teal-800/50 rounded-full p-[2px]"
+                  >
                     <X size={14} />
                   </button>
                 </div>

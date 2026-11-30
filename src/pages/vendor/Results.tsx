@@ -4,7 +4,9 @@ import { useStore } from '../../store/useStore';
 import TicketDetailsModal from '../../components/TicketDetailsModal';
 import { fetchPendingWinners, type PendingWinner } from '../../services/prizeService';
 import { getPanamaLocalISODate } from '../../utils/dateUtils';
-import { RefreshCw, Calendar } from 'lucide-react';
+import { RefreshCw, Calendar, MessageCircle } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { Share } from '@capacitor/share';
 
 export default function Results() {
   const store = useStore();
@@ -102,6 +104,82 @@ export default function Results() {
       alert("Error al pagar premio: " + err.message);
     } finally {
       setPayingId(null);
+    }
+  };
+
+  const handleShareWhatsApp = async (w: PendingWinner) => {
+    const shortId = w.ticket_id.split('-')[0].toUpperCase();
+    const ticketRef = w.ticket_number ? `#${w.ticket_number}` : `#${shortId}`;
+    const lines: string[] = [];
+
+    lines.push('🎉 ¡FELICIDADES! TIENES UN PREMIO 🎉');
+    lines.push('━━━━━━━━━━━━━━━━━━━━');
+    if (w.lottery_name) {
+      lines.push(`🎲 Sorteo: ${w.lottery_name}${w.lottery_time ? ` - ${w.lottery_time}` : ''}`);
+    }
+    lines.push(`🎫 Ticket: ${ticketRef}`);
+    if (w.client && w.client !== 'General') {
+      lines.push(`👤 Cliente: ${w.client}`);
+    }
+    if (w.ticket_date) {
+      lines.push(`📅 Fecha: ${w.ticket_date}`);
+    }
+    lines.push('');
+    if (w.number && w.number !== 'Multiple') {
+      lines.push(`⭐ Número Ganador: ${w.number}`);
+    }
+    if (w.description) {
+      const parts = w.description.split(' | ');
+      parts.forEach(p => {
+        lines.push(`🏆 ${p}`);
+      });
+    }
+    lines.push('━━━━━━━━━━━━━━━━━━━━');
+    lines.push(`💵 TOTAL PREMIO: $${w.grossPrize.toFixed(2)}`);
+    if (w.alreadyPaid > 0) {
+      lines.push(`💳 Ya cobrado: -$${w.alreadyPaid.toFixed(2)}`);
+      lines.push(`💰 Saldo por cobrar: $${w.remainingPrize.toFixed(2)}`);
+    }
+    lines.push('━━━━━━━━━━━━━━━━━━━━');
+    lines.push('¡Gracias por jugar con nosotros! 🍀');
+
+    const prizeMsg = lines.join('\n');
+
+    try {
+      if (Capacitor.isNativePlatform()) {
+        try {
+          await Share.share({
+            title: `Premio Ticket ${ticketRef}`,
+            text: prizeMsg,
+            dialogTitle: 'Compartir Premio por WhatsApp'
+          });
+          return;
+        } catch (err: any) {
+          if (err?.message !== 'Share canceled') {
+            window.location.href = `https://wa.me/?text=${encodeURIComponent(prizeMsg)}`;
+          }
+          return;
+        }
+      }
+
+      if (navigator.share) {
+        try {
+          await navigator.share({
+            title: `Premio Ticket ${ticketRef}`,
+            text: prizeMsg
+          });
+          return;
+        } catch (err: any) {
+          if (err?.name === 'AbortError') return;
+        }
+      }
+
+      window.open(`https://wa.me/?text=${encodeURIComponent(prizeMsg)}`, '_blank');
+    } catch (e) {
+      try {
+        await navigator.clipboard.writeText(prizeMsg);
+        alert('Mensaje copiado al portapapeles. ¡Pégalo en WhatsApp!');
+      } catch {}
     }
   };
 
@@ -242,23 +320,34 @@ export default function Results() {
               <span className="text-amber-400 font-bold text-[11px] bg-amber-950/60 border border-amber-500/40 px-2.5 py-0.5 rounded-lg">Pendiente</span>
             </div>
 
-            {/* Acciones de Payout */}
-            <div className="flex gap-2.5 mt-3.5 pt-2.5 border-t border-slate-800/80">
+            {/* Acciones de Payout y Compartir */}
+            <div className="flex items-center gap-2 mt-3.5 pt-2.5 border-t border-slate-800/80">
               <button
-                className="flex-1 bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-white font-bold py-3 rounded-xl text-sm border border-slate-600 shadow-sm transition-all active:scale-95"
+                type="button"
+                onClick={() => handleShareWhatsApp(w)}
+                className="bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-bold px-3.5 py-3 rounded-xl text-xs sm:text-sm border border-emerald-400/40 shadow-sm transition-all active:scale-95 flex items-center justify-center gap-1.5 shrink-0"
+                title="Compartir premio por WhatsApp"
+              >
+                <MessageCircle size={18} className="text-white" />
+                <span>WhatsApp</span>
+              </button>
+
+              <button
+                className="bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-gray-200 font-bold px-3.5 py-3 rounded-xl text-xs sm:text-sm border border-slate-700 shadow-sm transition-all active:scale-95 shrink-0"
                 onClick={() => setViewingTicketId(w.ticket_id)}
               >
                 Detalles
               </button>
+
               <button
-                className="flex-1 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-black py-3 rounded-xl text-sm transition-all shadow-lg border border-emerald-400/50 active:scale-95 flex items-center justify-center gap-1.5"
+                className="flex-1 min-w-0 bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 active:scale-95 text-white font-black py-3 px-2 rounded-xl text-xs sm:text-sm shadow-md border border-teal-400/40 flex items-center justify-center gap-1.5 transition-all"
                 onClick={() => handlePay(w)}
                 disabled={payingId === w.ticket_id}
               >
                 {payingId === w.ticket_id ? (
                   <span className="text-white font-bold">Procesando...</span>
                 ) : (
-                  <span className="text-white font-black tracking-wide text-sm">💰 PAGAR ${w.remainingPrize.toFixed(2)}</span>
+                  <span className="text-white font-black tracking-wide truncate">💰 PAGAR ${w.remainingPrize.toFixed(2)}</span>
                 )}
               </button>
             </div>
