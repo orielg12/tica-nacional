@@ -4,9 +4,25 @@ import { useStore } from '../../store/useStore';
 import TicketDetailsModal from '../../components/TicketDetailsModal';
 import { fetchPendingWinners, type PendingWinner } from '../../services/prizeService';
 import { getPanamaLocalISODate } from '../../utils/dateUtils';
+import { formatLotteryTime, isGranjitaLottery } from '../../utils/lotteryRules';
+import { formatAnimalDisplay } from '../../utils/granjitaAnimals';
 import { RefreshCw, Calendar, MessageCircle } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
+
+const getLotteryFlag = (name: string) => {
+  const lower = (name || '').toLowerCase().trim();
+  if (lower.includes('nica')) return '🇳🇮';
+  if (lower.includes('honduras')) return '🇭🇳';
+  if (lower.includes('tica')) return '🇨🇷';
+  if (lower.includes('monazo')) return '🇨🇷';
+  if (lower.includes('primera')) return '🇩🇴';
+  if (lower.includes('nacional')) return '🇵🇦';
+  if (lower.includes('anguilla')) return '🇦🇮';
+  if (lower.includes('new york') || lower.includes('florida')) return '🇺🇸';
+  if (lower.includes('granjita')) return '🚜';
+  return '🇨🇷';
+};
 
 export default function Results() {
   const store = useStore();
@@ -108,48 +124,158 @@ export default function Results() {
   };
 
   const handleShareWhatsApp = async (w: PendingWinner) => {
-    const shortId = w.ticket_id.split('-')[0].toUpperCase();
-    const ticketRef = w.ticket_number ? `#${w.ticket_number}` : `#${shortId}`;
-    const lines: string[] = [];
+    let prizeMsg = '';
+    try {
+      // Obtener los detalles del ticket para armar el mensaje idéntico al de TicketDetailsModal
+      const { data: ticket } = await supabase
+        .from('tickets')
+        .select('*, ticket_numbers(*)')
+        .eq('id', w.ticket_id)
+        .single();
 
-    lines.push('🎉 ¡FELICIDADES! TIENES UN PREMIO 🎉');
-    lines.push('━━━━━━━━━━━━━━━━━━━━');
-    if (w.lottery_name) {
-      lines.push(`🎲 Sorteo: ${w.lottery_name}${w.lottery_time ? ` - ${w.lottery_time}` : ''}`);
-    }
-    lines.push(`🎫 Ticket: ${ticketRef}`);
-    if (w.client && w.client !== 'General') {
-      lines.push(`👤 Cliente: ${w.client}`);
-    }
-    if (w.ticket_date) {
-      lines.push(`📅 Fecha: ${w.ticket_date}`);
-    }
-    lines.push('');
-    if (w.number && w.number !== 'Multiple') {
-      lines.push(`⭐ Número Ganador: ${w.number}`);
-    }
-    if (w.description) {
-      const parts = w.description.split(' | ');
-      parts.forEach(p => {
-        lines.push(`🏆 ${p}`);
-      });
-    }
-    lines.push('━━━━━━━━━━━━━━━━━━━━');
-    lines.push(`💵 TOTAL PREMIO: $${w.grossPrize.toFixed(2)}`);
-    if (w.alreadyPaid > 0) {
-      lines.push(`💳 Ya cobrado: -$${w.alreadyPaid.toFixed(2)}`);
-      lines.push(`💰 Saldo por cobrar: $${w.remainingPrize.toFixed(2)}`);
-    }
-    lines.push('━━━━━━━━━━━━━━━━━━━━');
-    lines.push('¡Gracias por jugar con nosotros! 🍀');
+      if (ticket && ticket.ticket_numbers?.length > 0) {
+        const items = ticket.ticket_numbers;
+        const drawIds = [...new Set(items.map((i: any) => i.draw_id))];
 
-    const prizeMsg = lines.join('\n');
+        const { data: results } = await supabase
+          .from('results')
+          .select('*')
+          .in('draw_id', drawIds);
+
+        const totalViles = items.reduce((sum: number, item: any) => sum + (parseFloat(item.amount) || 0), 0) || 1;
+        const unitPrice = (parseFloat(ticket.total_amount) / totalViles) >= 0.24 ? 0.25 : 0.20;
+
+        let totalPrizesWon = 0;
+        const itemWins: Record<string, { tier: string, prize: number, multiplier: number, winNum: string, details: { tier: string, prize: number }[] }> = {};
+
+        items.forEach((n: any) => {
+          const result = (results || []).find((r: any) => r.draw_id === n.draw_id);
+          if (result && result.winning_number) {
+            const lotConfig = store.lotteriesMaster.find((l: any) => l.id === n.draw_id);
+            const isGranjita = isGranjitaLottery(lotConfig);
+            const [first, second, third] = result.winning_number.split('-');
+            const numPlayed = String(n.number_played).trim();
+            const tiempos = parseFloat(n.amount) || 0;
+
+            const isMatch = (played: string, winNum?: string) => {
+              if (!winNum) return false;
+              const p = String(played).trim();
+              const w = String(winNum).trim();
+              if (p === w) return true;
+              if (isGranjita) {
+                if (p === '00' || w === '00') return p === w;
+                if (p.replace(/^0+/, '') === w.replace(/^0+/, '')) return true;
+              }
+              return false;
+            };
+
+            let prizeMultiplier = 0;
+            const details: { tier: string, prize: number }[] = [];
+
+            if (isMatch(numPlayed, first)) {
+              const mult = (unitPrice === 0.25 ? 14 : 11);
+              prizeMultiplier += mult;
+              details.push({ tier: isGranjita ? 'Ganador' : '1er Premio', prize: tiempos * mult });
+            }
+            if (!isGranjita && isMatch(numPlayed, second)) {
+              prizeMultiplier += 3;
+              details.push({ tier: '2do Premio', prize: tiempos * 3 });
+            }
+            if (!isGranjita && isMatch(numPlayed, third)) {
+              prizeMultiplier += 2;
+              details.push({ tier: '3er Premio', prize: tiempos * 2 });
+            }
+
+            if (prizeMultiplier > 0) {
+              const prize = tiempos * prizeMultiplier;
+              const posStr = details.map(d => d.tier.replace(' Premio', '')).join(' y ') + (isGranjita ? '' : ' Premio');
+              itemWins[n.id] = { tier: posStr, prize, multiplier: prizeMultiplier, winNum: first || second || third, details };
+              totalPrizesWon += prize;
+            }
+          }
+        });
+
+        const winningDrawIds = [...new Set(items.filter((item: any) => itemWins[item.id]).map((item: any) => item.draw_id))];
+        if (winningDrawIds.length > 0) {
+          const lines: string[] = [];
+          lines.push('🎉 ¡Felicidades! Tienes un Premio 🎉');
+          lines.push('');
+
+          winningDrawIds.forEach((dId: any) => {
+            const lotConfig = store.lotteriesMaster.find((l: any) => l.id === dId);
+            const drawName = lotConfig?.name || String(dId).toUpperCase();
+            const drawTime = lotConfig ? formatLotteryTime(lotConfig.hour, lotConfig.minute) : '';
+            const flag = getLotteryFlag(drawName);
+            const isGranjita = isGranjitaLottery(lotConfig);
+            const winningItemsForDraw = items.filter((item: any) => item.draw_id === dId && itemWins[item.id]);
+
+            lines.push(`${flag} Sorteo: ${drawName}${drawTime ? ` ${drawTime}` : ''}`);
+
+            const jugadaMap: Record<string, number> = {};
+            winningItemsForDraw.forEach((item: any) => {
+              const numKey = isGranjita ? formatAnimalDisplay(item.number_played) : String(item.number_played).padStart(2, '0');
+              jugadaMap[numKey] = (jugadaMap[numKey] || 0) + (parseFloat(item.amount) || 0);
+            });
+            lines.push(`🎫 Jugaste: ${Object.entries(jugadaMap).map(([num, amt]) => `${amt} al ${num}`).join(', ')}`);
+
+            const tierOrder: Record<string, number> = { '1er Premio': 1, '2do Premio': 2, '3er Premio': 3 };
+            const prizeMap: Record<string, { tier: string; winNum: string; amount: number; viles: number }> = {};
+            let drawTotal = 0;
+
+            winningItemsForDraw.forEach((item: any) => {
+              const win = itemWins[item.id];
+              if (!win || !win.details) return;
+              win.details.forEach(d => {
+                const numKey = isGranjita ? formatAnimalDisplay(item.number_played) : String(item.number_played).padStart(2, '0');
+                const key = `${d.tier}__${numKey}`;
+                const amt = parseFloat(item.amount) || 0;
+                if (!prizeMap[key]) {
+                  prizeMap[key] = { tier: d.tier, winNum: numKey, amount: 0, viles: 0 };
+                }
+                prizeMap[key].amount += d.prize;
+                prizeMap[key].viles += amt;
+                drawTotal += d.prize;
+              });
+            });
+
+            Object.values(prizeMap)
+              .sort((a, b) => (tierOrder[a.tier] ?? 9) - (tierOrder[b.tier] ?? 9))
+              .forEach(p => {
+                const tierEmoji = p.tier.startsWith('1er') ? '🥇' : p.tier.startsWith('2do') ? '🥈' : '🥉';
+                lines.push(`${tierEmoji} ${p.tier} (${p.winNum}) · ${p.viles} viles → $${p.amount.toFixed(2)}`);
+              });
+
+            lines.push('');
+          });
+
+          lines.push(`💵 TOTAL GANADO: $${totalPrizesWon.toFixed(2)}`);
+          prizeMsg = lines.join('\n');
+        }
+      }
+    } catch (fetchErr) {
+      console.warn("Fallback direct prize format:", fetchErr);
+    }
+
+    // Fallback si no se pudieron cargar los renglones individuales
+    if (!prizeMsg) {
+      const flag = getLotteryFlag(w.lottery_name || '');
+      const lines: string[] = [
+        '🎉 ¡Felicidades! Tienes un Premio 🎉',
+        '',
+        `${flag} Sorteo: ${w.lottery_name || ''}${w.lottery_time ? ` ${w.lottery_time}` : ''}`.trim(),
+        `🎫 Jugaste: al ${w.number}`,
+        `🥇 ${w.description || 'Premio Ganador'} → $${w.grossPrize.toFixed(2)}`,
+        '',
+        `💵 TOTAL GANADO: $${w.grossPrize.toFixed(2)}`
+      ];
+      prizeMsg = lines.join('\n');
+    }
 
     try {
       if (Capacitor.isNativePlatform()) {
         try {
           await Share.share({
-            title: `Premio Ticket ${ticketRef}`,
+            title: 'Premio Ganador',
             text: prizeMsg,
             dialogTitle: 'Compartir Premio por WhatsApp'
           });
@@ -165,7 +291,7 @@ export default function Results() {
       if (navigator.share) {
         try {
           await navigator.share({
-            title: `Premio Ticket ${ticketRef}`,
+            title: 'Premio Ganador',
             text: prizeMsg
           });
           return;
