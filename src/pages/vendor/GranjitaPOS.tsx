@@ -351,20 +351,16 @@ export default function GranjitaPOS() {
           </div>
           <div className="flex items-center gap-2 w-full">
             <select
+              value=""
               className={`${selectBg} text-sm font-bold rounded p-2 outline-none w-[150px] flex-none cursor-pointer`}
-              onClick={() => {
-                if (store.selectedLotteries.length > 0) {
-                  store.clearLotteries();
-                }
-              }}
               onChange={(e) => {
-                if (e.target.value) {
-                  const l = lotteries.find(l => l.id === e.target.value);
+                const val = e.target.value;
+                if (val) {
+                  const l = lotteries.find(l => l.id === val);
                   if (l) {
                     store.clearLotteries();
                     store.toggleLottery(l);
                   }
-                  e.target.value = "";
                 }
               }}
             >

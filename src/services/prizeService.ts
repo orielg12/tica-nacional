@@ -176,16 +176,21 @@ export async function fetchPendingWinners(
         const timeStr = lotteryObj ? formatLotteryTime(lotteryObj.hour, lotteryObj.minute) : '';
         const desc = `${item.number_played} (${pos} en ${lotteryName}${timeStr ? ` ${timeStr}` : ''})`;
 
+        const formattedNum = isGranjita ? String(item.number_played).trim() : String(item.number_played).trim().padStart(2, '0');
         if (!consolidated[ticket.id]) {
           consolidated[ticket.id] = {
             key_id: ticket.id, ticket_id: ticket.id, ticket_number: ticket.ticket_number,
-            number: item.number_played, grossPrize: 0, alreadyPaid: 0, remainingPrize: 0,
+            number: formattedNum, grossPrize: 0, alreadyPaid: 0, remainingPrize: 0,
             reimbursement: 0, client: ticket.client_name, description: [] as any,
             lottery_name: lotteryName, lottery_time: timeStr,
             vendor_id: ticket.vendor_id, ticket_date: ticketDate, status: ticket.status
           };
         } else {
-          consolidated[ticket.id].number = 'Multiple';
+          const existingNums = consolidated[ticket.id].number.split(',').map(s => s.trim()).filter(Boolean);
+          if (!existingNums.includes(formattedNum)) {
+            existingNums.push(formattedNum);
+          }
+          consolidated[ticket.id].number = existingNums.join(', ');
         }
         consolidated[ticket.id].grossPrize += awardAmount;
         consolidated[ticket.id].reimbursement += coveredAward;

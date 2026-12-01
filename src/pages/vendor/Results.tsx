@@ -6,7 +6,7 @@ import { fetchPendingWinners, type PendingWinner } from '../../services/prizeSer
 import { getPanamaLocalISODate } from '../../utils/dateUtils';
 import { formatLotteryTime, isGranjitaLottery } from '../../utils/lotteryRules';
 import { formatAnimalDisplay } from '../../utils/granjitaAnimals';
-import { RefreshCw, Calendar, MessageCircle } from 'lucide-react';
+import { RefreshCw, Calendar } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
 
@@ -125,6 +125,7 @@ export default function Results() {
 
   const handleShareWhatsApp = async (w: PendingWinner) => {
     let prizeMsg = '';
+    let ticketItemsFallback: any[] = [];
     try {
       // Obtener los detalles del ticket para armar el mensaje idéntico al de TicketDetailsModal
       const { data: ticket } = await supabase
@@ -135,11 +136,15 @@ export default function Results() {
 
       if (ticket && ticket.ticket_numbers?.length > 0) {
         const items = ticket.ticket_numbers;
+        ticketItemsFallback = items;
         const drawIds = [...new Set(items.map((i: any) => i.draw_id))];
+        const ticketDate = getPanamaLocalISODate(new Date(ticket.created_at));
+        const datesToQuery = [...new Set([ticketDate, w.ticket_date].filter(Boolean))] as string[];
 
         const { data: results } = await supabase
           .from('results')
           .select('*')
+          .in('date', datesToQuery)
           .in('draw_id', drawIds);
 
         const totalViles = items.reduce((sum: number, item: any) => sum + (parseFloat(item.amount) || 0), 0) || 1;
@@ -149,7 +154,9 @@ export default function Results() {
         const itemWins: Record<string, { tier: string, prize: number, multiplier: number, winNum: string, details: { tier: string, prize: number }[] }> = {};
 
         items.forEach((n: any) => {
-          const result = (results || []).find((r: any) => r.draw_id === n.draw_id);
+          const result = (results || []).find((r: any) =>
+            r.draw_id === n.draw_id && (r.date === ticketDate || (w.ticket_date && r.date === w.ticket_date))
+          );
           if (result && result.winning_number) {
             const lotConfig = store.lotteriesMaster.find((l: any) => l.id === n.draw_id);
             const isGranjita = isGranjitaLottery(lotConfig);
@@ -160,11 +167,13 @@ export default function Results() {
             const isMatch = (played: string, winNum?: string) => {
               if (!winNum) return false;
               const p = String(played).trim();
-              const w = String(winNum).trim();
-              if (p === w) return true;
+              const winStr = String(winNum).trim();
+              if (p === winStr) return true;
               if (isGranjita) {
-                if (p === '00' || w === '00') return p === w;
-                if (p.replace(/^0+/, '') === w.replace(/^0+/, '')) return true;
+                if (p === '00' || winStr === '00') return p === winStr;
+                if (p.replace(/^0+/, '') === winStr.replace(/^0+/, '')) return true;
+              } else {
+                if (p.padStart(2, '0') === winStr.padStart(2, '0')) return true;
               }
               return false;
             };
@@ -172,18 +181,25 @@ export default function Results() {
             let prizeMultiplier = 0;
             const details: { tier: string, prize: number }[] = [];
 
-            if (isMatch(numPlayed, first)) {
-              const mult = (unitPrice === 0.25 ? 14 : 11);
-              prizeMultiplier += mult;
-              details.push({ tier: isGranjita ? 'Ganador' : '1er Premio', prize: tiempos * mult });
-            }
-            if (!isGranjita && isMatch(numPlayed, second)) {
-              prizeMultiplier += 3;
-              details.push({ tier: '2do Premio', prize: tiempos * 3 });
-            }
-            if (!isGranjita && isMatch(numPlayed, third)) {
-              prizeMultiplier += 2;
-              details.push({ tier: '3er Premio', prize: tiempos * 2 });
+            if (isGranjita) {
+              if (isMatch(numPlayed, first)) {
+                prizeMultiplier += 18;
+                details.push({ tier: 'Ganador', prize: tiempos * 18 });
+              }
+            } else {
+              if (isMatch(numPlayed, first)) {
+                const mult = (unitPrice === 0.25 ? 14 : 11);
+                prizeMultiplier += mult;
+                details.push({ tier: '1er Premio', prize: tiempos * mult });
+              }
+              if (isMatch(numPlayed, second)) {
+                prizeMultiplier += 3;
+                details.push({ tier: '2do Premio', prize: tiempos * 3 });
+              }
+              if (isMatch(numPlayed, third)) {
+                prizeMultiplier += 2;
+                details.push({ tier: '3er Premio', prize: tiempos * 2 });
+              }
             }
 
             if (prizeMultiplier > 0) {
@@ -220,7 +236,6 @@ export default function Results() {
 
             const tierOrder: Record<string, number> = { '1er Premio': 1, '2do Premio': 2, '3er Premio': 3 };
             const prizeMap: Record<string, { tier: string; winNum: string; amount: number; viles: number }> = {};
-            let drawTotal = 0;
 
             winningItemsForDraw.forEach((item: any) => {
               const win = itemWins[item.id];
@@ -234,7 +249,6 @@ export default function Results() {
                 }
                 prizeMap[key].amount += d.prize;
                 prizeMap[key].viles += amt;
-                drawTotal += d.prize;
               });
             });
 
@@ -259,11 +273,14 @@ export default function Results() {
     // Fallback si no se pudieron cargar los renglones individuales
     if (!prizeMsg) {
       const flag = getLotteryFlag(w.lottery_name || '');
+      const fallbackJugadas = ticketItemsFallback.length > 0
+        ? ticketItemsFallback.map((item: any) => `${parseFloat(item.amount) || 0} al ${String(item.number_played).padStart(2, '0')}`).join(', ')
+        : `al ${w.number}`;
       const lines: string[] = [
         '🎉 ¡Felicidades! Tienes un Premio 🎉',
         '',
         `${flag} Sorteo: ${w.lottery_name || ''}${w.lottery_time ? ` ${w.lottery_time}` : ''}`.trim(),
-        `🎫 Jugaste: al ${w.number}`,
+        `🎫 Jugaste: ${fallbackJugadas}`,
         `🥇 ${w.description || 'Premio Ganador'} → $${w.grossPrize.toFixed(2)}`,
         '',
         `💵 TOTAL GANADO: $${w.grossPrize.toFixed(2)}`
@@ -398,43 +415,61 @@ export default function Results() {
         {isFetching && pendingWinners.length === 0 ? (
           <p className="text-gray-400 text-center mt-8">Cargando premios...</p>
         ) : filteredWinners.map(w => (
-          <div key={w.key_id} className="flex flex-col gap-2 bg-slate-900 border border-amber-500/30 ring-1 ring-amber-500/20 p-4 rounded-xl relative shadow-md">
-            {/* Cabecera del Ticket: Sorteo + Hora (zona roja) y Número desplazado a la derecha */}
-            <div className="flex justify-between items-center pb-2.5 border-b border-slate-800">
-              <div className="flex flex-col">
+          <div key={w.key_id} className="flex flex-col gap-2 bg-slate-900 border border-amber-500/30 ring-1 ring-amber-500/20 p-3.5 rounded-xl relative shadow-md">
+            {/* Cabecera del Ticket: Izquierda Sorteo/Ticket | Rosadito: Números Ganadores | Rojo: Monto | Morado: Botón WhatsApp */}
+            <div className="flex justify-between items-center gap-2 pb-2.5 border-b border-slate-800">
+              <div className="flex flex-col flex-1 min-w-0">
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="text-sm font-black text-sky-400 tracking-wide uppercase">
+                  <span className="text-sm font-black text-sky-400 tracking-wide uppercase truncate">
                     {w.lottery_name || 'Sorteo'}
                   </span>
                   {w.lottery_time && (
-                    <span className="text-[11px] font-bold text-amber-300 bg-amber-950/70 border border-amber-500/40 px-1.5 py-0.5 rounded">
+                    <span className="text-[10px] font-bold text-amber-300 bg-amber-950/70 border border-amber-500/40 px-1.5 py-0.5 rounded shrink-0">
                       {w.lottery_time}
                     </span>
                   )}
                 </div>
-                <div className="text-[11px] text-gray-400 mt-0.5">
+                <div className="text-[11px] text-gray-400 mt-0.5 truncate">
                   Ticket <span className="text-white font-mono font-bold">#{w.ticket_number || w.ticket_id.split('-')[0].toUpperCase()}</span>
-                  {w.ticket_date && <span className="text-slate-400 font-medium ml-1.5">({w.ticket_date})</span>}
+                  {w.ticket_date && <span className="text-slate-400 font-medium ml-1">({w.ticket_date})</span>}
                 </div>
               </div>
 
-              {/* Número ganador desplazado a la derecha con el monto del premio */}
-              <div className="flex items-center gap-3">
-                <div className="flex flex-col items-center justify-center bg-teal-950/60 border border-teal-500/40 px-2.5 py-1 rounded-lg">
-                  <span className="text-[9px] text-teal-300 font-bold uppercase tracking-wider">Número</span>
-                  <span className="text-bold text-teal-300 font-mono text-xl font-black">{w.number}</span>
+              {/* Rosadito (Números con los que ganó) + Rojo (Monto) + Morado (Botón WhatsApp oficial) */}
+              <div className="flex items-center gap-2 shrink-0">
+                {/* Rosadito: Números Ganadores */}
+                <div className="flex flex-col items-center justify-center bg-teal-950/60 border border-teal-500/40 px-2 py-1 rounded-lg max-w-[92px]">
+                  <span className="text-[8px] text-teal-300 font-bold uppercase tracking-wider leading-none mb-0.5">Ganó</span>
+                  <span className="text-teal-300 font-mono text-sm sm:text-base font-black leading-tight text-center break-words">
+                    {w.number}
+                  </span>
                 </div>
+
+                {/* Rojo: Monto del Premio */}
                 <div className="flex flex-col items-end">
                   {w.alreadyPaid > 0 && (
-                    <span className="text-gray-500 font-mono text-xs line-through">${w.grossPrize.toFixed(2)}</span>
+                    <span className="text-gray-500 font-mono text-[10px] line-through leading-none">${w.grossPrize.toFixed(2)}</span>
                   )}
-                  <span className="text-amber-400 font-mono text-xl font-black">
+                  <span className="text-amber-400 font-mono text-lg sm:text-xl font-black leading-tight">
                     ${w.remainingPrize.toFixed(2)}
                   </span>
                   {w.alreadyPaid > 0 && (
-                    <span className="text-orange-400 font-mono text-[10px]">(-${w.alreadyPaid.toFixed(2)} cobrado)</span>
+                    <span className="text-orange-400 font-mono text-[9px] leading-none">(-${w.alreadyPaid.toFixed(2)})</span>
                   )}
                 </div>
+
+                {/* Morado: Botón de WhatsApp con icono oficial */}
+                <button
+                  type="button"
+                  onClick={() => handleShareWhatsApp(w)}
+                  className="w-10 h-10 rounded-full bg-[#25D366] hover:bg-[#22c35e] active:scale-95 flex items-center justify-center shadow-md border border-white/25 shrink-0 transition-transform"
+                  title="Compartir premio por WhatsApp"
+                  aria-label="Compartir premio por WhatsApp"
+                >
+                  <svg viewBox="0 0 32 32" className="w-6 h-6 fill-white" aria-hidden="true">
+                    <path d="M16.004 2.667C8.64 2.667 2.667 8.64 2.667 16.004c0 2.353.615 4.651 1.784 6.678L2.56 29.58l7.065-1.853a13.28 13.28 0 0 0 6.379 1.624h.006c7.363 0 13.337-5.973 13.337-13.337 0-3.562-1.387-6.912-3.907-9.431a13.249 13.249 0 0 0-9.436-3.916zm0 24.442h-.005a11.074 11.074 0 0 1-5.646-1.547l-.405-.24-4.193 1.1 1.12-4.088-.264-.42a11.06 11.06 0 0 1-1.696-5.908c0-6.113 4.974-11.087 11.094-11.087 2.962 0 5.747 1.155 7.84 3.251a11.024 11.024 0 0 1 3.246 7.841c0 6.115-4.975 11.098-11.091 11.098zm6.082-8.308c-.333-.167-1.972-.973-2.278-1.084-.305-.112-.528-.167-.75.167-.223.333-.861 1.084-1.056 1.307-.194.222-.389.25-.722.083-.333-.167-1.408-.519-2.681-1.655-.991-.884-1.66-1.976-1.855-2.31-.194-.333-.021-.513.146-.68.15-.149.333-.389.5-.583.167-.195.222-.334.333-.556.112-.222.056-.417-.027-.583-.084-.167-.75-1.807-1.028-2.474-.271-.65-.546-.562-.75-.572-.194-.01-.417-.012-.639-.012s-.583.084-.889.417c-.305.334-1.167 1.14-1.167 2.78 0 1.64 1.194 3.225 1.361 3.447.167.222 2.35 3.588 5.694 5.032.795.344 1.416.549 1.9.702.798.254 1.525.218 2.099.132.641-.096 1.972-.806 2.25-1.584.278-.778.278-1.445.195-1.584-.084-.14-.306-.223-.639-.389z" />
+                  </svg>
+                </button>
               </div>
             </div>
 
@@ -443,30 +478,20 @@ export default function Results() {
                 <span className="text-xs text-slate-300 font-semibold">{w.description}</span>
                 <span className="text-xs mt-0.5">Cliente: <span className="text-white font-bold">{w.client || 'General'}</span></span>
               </div>
-              <span className="text-amber-400 font-bold text-[11px] bg-amber-950/60 border border-amber-500/40 px-2.5 py-0.5 rounded-lg">Pendiente</span>
+              <span className="text-amber-400 font-bold text-[11px] bg-amber-950/60 border border-amber-500/40 px-2.5 py-0.5 rounded-lg shrink-0">Pendiente</span>
             </div>
 
-            {/* Acciones de Payout y Compartir */}
-            <div className="flex items-center gap-2 mt-3.5 pt-2.5 border-t border-slate-800/80">
+            {/* Acciones de Payout */}
+            <div className="flex gap-2.5 mt-2.5 pt-2.5 border-t border-slate-800/80">
               <button
-                type="button"
-                onClick={() => handleShareWhatsApp(w)}
-                className="bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-bold px-3.5 py-3 rounded-xl text-xs sm:text-sm border border-emerald-400/40 shadow-sm transition-all active:scale-95 flex items-center justify-center gap-1.5 shrink-0"
-                title="Compartir premio por WhatsApp"
-              >
-                <MessageCircle size={18} className="text-white" />
-                <span>WhatsApp</span>
-              </button>
-
-              <button
-                className="bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-gray-200 font-bold px-3.5 py-3 rounded-xl text-xs sm:text-sm border border-slate-700 shadow-sm transition-all active:scale-95 shrink-0"
+                className="flex-1 bg-slate-800 hover:bg-slate-700 active:bg-slate-600 text-white font-bold py-3 rounded-xl text-sm border border-slate-600 shadow-sm transition-all active:scale-95"
                 onClick={() => setViewingTicketId(w.ticket_id)}
               >
                 Detalles
               </button>
 
               <button
-                className="flex-1 min-w-0 bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 active:scale-95 text-white font-black py-3 px-2 rounded-xl text-xs sm:text-sm shadow-md border border-teal-400/40 flex items-center justify-center gap-1.5 transition-all"
+                className="flex-1 bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 active:scale-95 text-white font-black py-3 px-2 rounded-xl text-sm shadow-md border border-teal-400/40 flex items-center justify-center gap-1.5 transition-all"
                 onClick={() => handlePay(w)}
                 disabled={payingId === w.ticket_id}
               >

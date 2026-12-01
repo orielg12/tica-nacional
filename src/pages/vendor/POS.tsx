@@ -969,20 +969,16 @@ export default function POS() {
           </div>
           <div className="flex items-center gap-2 w-full">
              <select 
+               value=""
                className={`${selectBg} text-sm lg:text-lg font-bold font-mono tracking-wide rounded p-2 lg:p-3 outline-none w-[140px] lg:w-[200px] cursor-pointer`}
-               onClick={() => {
-                  if (store.selectedLotteries.length > 0) {
-                     store.clearLotteries();
-                  }
-               }}
                onChange={(e) => {
-                  if (e.target.value) {
-                     const selectedLotto = lotteries.find(l => l.id === e.target.value);
+                  const val = e.target.value;
+                  if (val) {
+                     const selectedLotto = lotteries.find(l => l.id === val);
                      if (selectedLotto) {
                         store.clearLotteries();
                         store.toggleLottery(selectedLotto);
                      }
-                     e.target.value = ""; 
                   }
                }}
              >
