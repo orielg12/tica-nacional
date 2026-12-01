@@ -1,5 +1,5 @@
 import { getLocalISODate, getStartOfDayUTC, getEndOfDayUTC } from '../../utils/dateUtils';
-import { LOTTERY_SCHEDULE } from '../../utils/lotteryRules';
+import { isGranjitaLottery, LOTTERY_SCHEDULE } from '../../utils/lotteryRules';
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../utils/supabase';
 import { useStore } from '../../store/useStore';
@@ -20,6 +20,7 @@ export default function AdminReports() {
   const [endDate, setEndDate] = useState(getLocalISODate());
   const [selectedVendor, setSelectedVendor] = useState<string>('all');
   const [selectedModality, setSelectedModality] = useState<'all' | '0.20' | '0.25'>('all');
+  const [selectedGranjita, setSelectedGranjita] = useState<'all' | 'no_granjita' | 'only_granjita'>('all');
   const [expandedVendor, setExpandedVendor] = useState<string | null>(null);
 
   const currentUser = store.currentUser;
@@ -135,9 +136,42 @@ export default function AdminReports() {
      commissionMap[u.id.toString()] = u.commission;
   });
 
+  const isTicketGranjita = (t: any) =>
+    (t.ticket_numbers || []).some((tn: any) => isGranjitaLottery(tn.draw_id));
+
+  const ticketGranjitaMap: Record<string, boolean> = {};
+  tickets.forEach(t => {
+    ticketGranjitaMap[t.id] = isTicketGranjita(t);
+  });
+
   // Filtramos tickets anulados
-  const activeTickets = tickets.filter(t => t.status !== 'cancelled');
-  const cancelledTickets = tickets.filter(t => t.status === 'cancelled');
+  const allActiveTickets = tickets.filter(t => t.status !== 'cancelled');
+  
+  // Filtrar por La Granjita / Tradicional según selección
+  const activeTickets = allActiveTickets.filter(t => {
+    const isGranjita = ticketGranjitaMap[t.id];
+    if (selectedGranjita === 'no_granjita') return !isGranjita;
+    if (selectedGranjita === 'only_granjita') return isGranjita;
+    return true;
+  });
+
+  // Calcular totales de Granjita (para mostrar resumen independientemente del filtro)
+  const granjitaTickets = allActiveTickets.filter(t => ticketGranjitaMap[t.id]);
+  const granjitaSales = granjitaTickets.reduce((acc, t) => acc + (parseFloat(t.total_amount) || 0), 0);
+  const tradSales = allActiveTickets
+    .filter(t => !ticketGranjitaMap[t.id])
+    .reduce((acc, t) => acc + (parseFloat(t.total_amount) || 0), 0);
+  const granjitaPrizes = payouts
+    .filter(p => p.ticket_id && ticketGranjitaMap[p.ticket_id])
+    .reduce((acc, p) => acc + (parseFloat(p.amount) || 0), 0);
+
+  const cancelledTickets = tickets.filter(t => {
+    if (t.status !== 'cancelled') return false;
+    const isG = ticketGranjitaMap[t.id];
+    if (selectedGranjita === 'no_granjita') return !isG;
+    if (selectedGranjita === 'only_granjita') return isG;
+    return true;
+  });
   const totalCancelledAmount = cancelledTickets.reduce((acc, t) => acc + (parseFloat(t.total_amount) || 0), 0);
 
   let globalGross = 0;
@@ -251,9 +285,15 @@ export default function AdminReports() {
      vendorTotals[vid].commission += commAmount;
   });
 
-  // Calcular la Utilidad Neta Real Global
-  const totalCovers = covers.reduce((acc, c) => acc + parseFloat(c.excess_amount || '0'), 0);
-  const totalPayoutNet = payouts.reduce((acc, p) => acc + parseFloat(p.amount || '0'), 0);
+  // Calcular la Utilidad Neta Real Global (respetando filtro Granjita)
+  const filteredPayouts = payouts.filter(p => {
+    const isG = Boolean(p.ticket_id && ticketGranjitaMap[p.ticket_id]);
+    if (selectedGranjita === 'no_granjita') return !isG;
+    if (selectedGranjita === 'only_granjita') return isG;
+    return true;
+  });
+  const totalCovers = selectedGranjita === 'only_granjita' ? 0 : covers.reduce((acc, c) => acc + parseFloat(c.excess_amount || '0'), 0);
+  const totalPayoutNet = filteredPayouts.reduce((acc, p) => acc + parseFloat(p.amount || '0'), 0);
   const globalNet = globalGross - globalCommission - totalCovers - totalPayoutNet;
 
   // --- VARIABLES DE VISTA (GLOBAL vs VENDEDOR SELECCIONADO) ---
@@ -464,6 +504,18 @@ export default function AdminReports() {
                <option value="0.25">Solo Modalidad $0.25</option>
             </select>
          </div>
+         <div style={{ flex: 1, minWidth: '150px' }}>
+            <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 'bold', color: '#16a34a', marginBottom: '0.5rem' }}>🚜 La Granjita</label>
+            <select 
+              value={selectedGranjita}
+              onChange={(e) => setSelectedGranjita(e.target.value as any)}
+              style={{ padding: '0.8rem', borderRadius: '6px', border: '1px solid #16a34a', width: '100%', fontSize: '0.95rem', backgroundColor: '#f0fdf4', fontWeight: 'bold', color: '#166534' }}
+            >
+               <option value="all">🌐 Todas (Con Granjita)</option>
+               <option value="no_granjita">🏛️ Sin Granjita (Solo Tradicional)</option>
+               <option value="only_granjita">🚜 Solo La Granjita</option>
+            </select>
+         </div>
          <button 
            onClick={fetchGlobalSales}
            disabled={loading}
@@ -488,6 +540,40 @@ export default function AdminReports() {
             <h3 style={{ margin: '0.5rem 0 0 0', fontSize: '2rem', fontWeight: 800, color: '#ef4444' }}>{displayCancelledCount} <span style={{fontSize:'1rem', color:'#94a3b8', fontWeight: 600}}>(-${displayCancelledAmount.toFixed(2)})</span></h3>
          </div>
       </div>
+
+      {/* GRANJITA BREAKDOWN — only shown if there are granjita tickets in the period */}
+      {granjitaTickets.length > 0 && selectedGranjita === 'all' && (
+        <div style={{ backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '10px', padding: '1.25rem 1.5rem', marginBottom: '1.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <h4 style={{ margin: 0, fontSize: '1rem', color: '#166534', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              🚜 La Granjita — Movimiento del Periodo
+            </h4>
+            <span style={{ fontSize: '0.78rem', color: '#16a34a', backgroundColor: '#dcfce7', padding: '0.2rem 0.6rem', borderRadius: '10px', fontWeight: 700 }}>
+              {granjitaTickets.length} tickets Granjita
+            </span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.75rem' }}>
+            <div style={{ backgroundColor: '#fff', padding: '0.85rem 1rem', borderRadius: '8px', border: '1px solid #bbf7d0' }}>
+              <p style={{ margin: 0, fontSize: '0.72rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Venta Granjita</p>
+              <span style={{ fontSize: '1.4rem', fontWeight: 900, color: '#15803d' }}>${granjitaSales.toFixed(2)}</span>
+            </div>
+            <div style={{ backgroundColor: '#fff', padding: '0.85rem 1rem', borderRadius: '8px', border: '1px solid #bbf7d0' }}>
+              <p style={{ margin: 0, fontSize: '0.72rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Premios Granjita</p>
+              <span style={{ fontSize: '1.4rem', fontWeight: 900, color: '#dc2626' }}>-${granjitaPrizes.toFixed(2)}</span>
+            </div>
+            <div style={{ backgroundColor: '#fff', padding: '0.85rem 1rem', borderRadius: '8px', border: '1px solid #bbf7d0' }}>
+              <p style={{ margin: 0, fontSize: '0.72rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Venta Tradicional</p>
+              <span style={{ fontSize: '1.4rem', fontWeight: 900, color: '#0369a1' }}>${tradSales.toFixed(2)}</span>
+            </div>
+            <div style={{ backgroundColor: '#fff', padding: '0.85rem 1rem', borderRadius: '8px', border: '1px solid #bbf7d0' }}>
+              <p style={{ margin: 0, fontSize: '0.72rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>% Granjita del Total</p>
+              <span style={{ fontSize: '1.4rem', fontWeight: 900, color: '#7c3aed' }}>
+                {(granjitaSales + tradSales) > 0 ? ((granjitaSales / (granjitaSales + tradSales)) * 100).toFixed(1) : '0.0'}%
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* TOP LOTTERIES */}
       {sortedLotteries.length > 0 && (

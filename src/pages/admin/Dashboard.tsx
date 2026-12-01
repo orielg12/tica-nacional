@@ -1,9 +1,10 @@
 import { getLocalISODate, getStartOfDayUTC, getEndOfDayUTC } from '../../utils/dateUtils';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useDashboardData } from '../../hooks/useDashboardData';
-import { DollarSign, Tag, Percent, Trophy, ShieldAlert, Flame, RefreshCw, Activity, Layers, TrendingUp, TrendingDown, AlertTriangle, Search, Copy, Check } from 'lucide-react';
+import { DollarSign, Tag, Percent, Trophy, ShieldAlert, Flame, RefreshCw, Activity, Layers, TrendingUp, TrendingDown, AlertTriangle, Search, Copy, Check, Filter } from 'lucide-react';
 import { useStore } from '../../store/useStore';
 import { supabase } from '../../utils/supabase';
+import { isGranjitaLottery } from '../../utils/lotteryRules';
 
 /** Devuelve color de fondo, texto y borde según los VILES acumulados en el número respecto al máximo */
 function getHotNumberStyle(viles: number, maxViles: number): { bg: string; border: string; textColor: string; badge: string } {
@@ -16,7 +17,8 @@ function getHotNumberStyle(viles: number, maxViles: number): { bg: string; borde
 
 export default function Dashboard() {
   const [activeDate, setActiveDate] = useState(getLocalISODate());
-  const { metrics, refetch } = useDashboardData(activeDate);
+  const [granjitaFilter, setGranjitaFilter] = useState<'all' | 'no_granjita' | 'only_granjita'>('all');
+  const { metrics, refetch } = useDashboardData(activeDate, granjitaFilter);
   const store = useStore();
 
   // Ref estable para refetch: evita que el useEffect de Realtime
@@ -119,7 +121,12 @@ export default function Dashboard() {
       const isToday = activeDate === getLocalISODate();
 
       // 1. Obtener todas las loterías activas configuradas
-      const availableLotteries = store.lotteriesMaster.filter(l => l.isActive);
+      let availableLotteries = store.lotteriesMaster.filter(l => l.isActive);
+      if (granjitaFilter === 'no_granjita') {
+        availableLotteries = availableLotteries.filter(l => !isGranjitaLottery(l));
+      } else if (granjitaFilter === 'only_granjita') {
+        availableLotteries = availableLotteries.filter(l => isGranjitaLottery(l));
+      }
 
       // Si es hoy, filtrar por las loterías que aún no han cerrado
       let targetLotteries = availableLotteries;
@@ -305,7 +312,7 @@ export default function Dashboard() {
       clearInterval(timer);
       supabase.removeChannel(channel);
     };
-  }, [activeDate]); // refetch se accede via refetchRef — estable, sin re-registrar canales
+  }, [activeDate, granjitaFilter]); // refetch se accede via refetchRef — estable, sin re-registrar canales
 
   const getDayNameFromDateStr = (dateStr: string) => {
     if (!dateStr) return '';
@@ -346,7 +353,7 @@ export default function Dashboard() {
     <div style={{ padding: '2rem', backgroundColor: '#f4f7f6', minHeight: '100%', color: '#333' }}>
       
       {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#fff', padding: '1rem 1.5rem', borderRadius: '8px', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', marginBottom: '1.5rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#fff', padding: '1rem 1.5rem', borderRadius: '8px', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.75rem' }}>
          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
            <h2 style={{ margin: 0, fontSize: '1.2rem', color: '#17233D' }}>Dashboard</h2>
            <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.7rem', backgroundColor: '#f0fdf4', color: '#16a34a', border: '1px solid #bbf7d0', padding: '0.15rem 0.5rem', borderRadius: '10px', fontWeight: 'bold' }}>
@@ -354,7 +361,7 @@ export default function Dashboard() {
              Tiempo Real
            </span>
          </div>
-         <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+         <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
               Actualizado: {lastRefreshTime.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
             </span>
@@ -374,6 +381,76 @@ export default function Dashboard() {
             />
          </div>
       </div>
+
+      {/* Selector de Filtro de Juego: Con/Sin La Granjita */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#fff', padding: '0.85rem 1.25rem', borderRadius: '8px', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '0.75rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: '0.85rem', fontWeight: 800, color: '#334155', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            <Filter size={15} color="#64748b" /> Vista de Lotería:
+          </span>
+          <div style={{ display: 'flex', backgroundColor: '#f1f5f9', padding: '3px', borderRadius: '8px', gap: '3px', flexWrap: 'wrap' }}>
+            <button
+              onClick={() => setGranjitaFilter('all')}
+              style={{
+                border: 'none',
+                padding: '0.4rem 0.85rem',
+                borderRadius: '6px',
+                fontSize: '0.8rem',
+                fontWeight: granjitaFilter === 'all' ? 800 : 500,
+                backgroundColor: granjitaFilter === 'all' ? '#1e293b' : 'transparent',
+                color: granjitaFilter === 'all' ? '#fff' : '#64748b',
+                cursor: 'pointer',
+                transition: 'all 0.15s'
+              }}
+            >
+              🌐 Todas (Con Granjita)
+            </button>
+            <button
+              onClick={() => setGranjitaFilter('no_granjita')}
+              style={{
+                border: 'none',
+                padding: '0.4rem 0.85rem',
+                borderRadius: '6px',
+                fontSize: '0.8rem',
+                fontWeight: granjitaFilter === 'no_granjita' ? 800 : 500,
+                backgroundColor: granjitaFilter === 'no_granjita' ? '#0284c7' : 'transparent',
+                color: granjitaFilter === 'no_granjita' ? '#fff' : '#64748b',
+                cursor: 'pointer',
+                transition: 'all 0.15s'
+              }}
+            >
+              🏛️ Sin Granjita (Solo Tradicional)
+            </button>
+            <button
+              onClick={() => setGranjitaFilter('only_granjita')}
+              style={{
+                border: 'none',
+                padding: '0.4rem 0.85rem',
+                borderRadius: '6px',
+                fontSize: '0.8rem',
+                fontWeight: granjitaFilter === 'only_granjita' ? 800 : 500,
+                backgroundColor: granjitaFilter === 'only_granjita' ? '#16a34a' : 'transparent',
+                color: granjitaFilter === 'only_granjita' ? '#fff' : '#64748b',
+                cursor: 'pointer',
+                transition: 'all 0.15s'
+              }}
+            >
+              🚜 Solo La Granjita
+            </button>
+          </div>
+        </div>
+
+        {/* Resumen rápido de La Granjita vs Tradicional de hoy */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.78rem', flexWrap: 'wrap' }}>
+          <span style={{ color: '#475569' }}>
+            Tradicional: <strong>${(metrics.traditional?.ventas || 0).toFixed(2)}</strong> ({metrics.traditional?.tickets || 0} tks)
+          </span>
+          <span style={{ color: '#cbd5e1' }}>|</span>
+          <span style={{ color: '#16a34a', fontWeight: 800 }}>
+            🚜 La Granjita: ${(metrics.granjita?.ventas || 0).toFixed(2)} ({metrics.granjita?.tickets || 0} tks)
+          </span>
+        </div>
+      </div>
       <style>{`
         @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
         @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
@@ -389,6 +466,140 @@ export default function Dashboard() {
         <MetricCard title="DINERO CUBIERTO" value={`$${metrics.dineroCubierto.toFixed(2)}`} icon={<ShieldAlert size={18}/>} color="#ea868f" />
         <MetricCard title="REEMBOLSOS BANCA" value={`$${metrics.reembolsoRespaldo.toFixed(2)}`} icon={<ShieldAlert size={18}/>} color="#10b981" />
       </div>
+
+      {/* COMPARATIVA DIARIA: LOTERÍA TRADICIONAL vs LA GRANJITA */}
+      {(() => {
+        const trad = metrics.traditional || { ventas: 0, premios: 0, comisiones: 0, neto: 0, tickets: 0, payoutRatio: 0 };
+        const gran = metrics.granjita || { ventas: 0, premios: 0, comisiones: 0, neto: 0, tickets: 0, payoutRatio: 0 };
+        const totalSalesTg = trad.ventas + gran.ventas;
+        const pctTrad = totalSalesTg > 0 ? (trad.ventas / totalSalesTg) * 100 : (gran.ventas > 0 ? 0 : 100);
+        const pctGran = totalSalesTg > 0 ? (gran.ventas / totalSalesTg) * 100 : 0;
+
+        return (
+          <div style={{ backgroundColor: '#fff', borderRadius: '12px', padding: '1.25rem 1.5rem', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', marginBottom: '1.5rem', border: '1px solid #e2e8f0' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem', borderBottom: '1px solid #f1f5f9', paddingBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                <span style={{ fontSize: '1.4rem' }}>🚜</span>
+                <div>
+                  <h4 style={{ margin: 0, fontSize: '1.1rem', color: '#17233D', fontWeight: 800 }}>
+                    Rendimiento: La Granjita vs Lotería Tradicional (Diario)
+                  </h4>
+                  <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                    Control financiero independiente para medir cómo se mueve La Granjita por separado
+                  </span>
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.75rem', fontWeight: 700 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#0369a1' }}>
+                  <span style={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: '#0284c7', display: 'inline-block' }} />
+                  Tradicional ({pctTrad.toFixed(0)}%)
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#15803d' }}>
+                  <span style={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: '#16a34a', display: 'inline-block' }} />
+                  La Granjita ({pctGran.toFixed(0)}%)
+                </span>
+              </div>
+            </div>
+
+            {/* Barra de Distribución de Ventas */}
+            <div style={{ marginBottom: '1.25rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: '#64748b', marginBottom: '4px', fontWeight: 600 }}>
+                <span>Participación Tradicional: {pctTrad.toFixed(1)}% (${trad.ventas.toFixed(2)})</span>
+                <span>La Granjita: {pctGran.toFixed(1)}% (${gran.ventas.toFixed(2)})</span>
+              </div>
+              <div style={{ width: '100%', height: '10px', backgroundColor: '#f1f5f9', borderRadius: '999px', overflow: 'hidden', display: 'flex' }}>
+                <div style={{ width: `${pctTrad}%`, backgroundColor: '#0284c7', transition: 'width 0.4s ease' }} title={`Tradicional: $${trad.ventas.toFixed(2)}`} />
+                <div style={{ width: `${pctGran}%`, backgroundColor: '#16a34a', transition: 'width 0.4s ease' }} title={`La Granjita: $${gran.ventas.toFixed(2)}`} />
+              </div>
+            </div>
+
+            {/* Tarjetas Comparativas Tradicional vs Granjita */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem' }}>
+              {/* Tarjeta Tradicional */}
+              <div style={{ border: '1px solid #bae6fd', backgroundColor: '#f0f9ff', borderRadius: '10px', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <span style={{ backgroundColor: '#0284c7', color: '#fff', padding: '2px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 800 }}>TRADICIONAL</span>
+                    <span style={{ fontWeight: 800, fontSize: '0.95rem', color: '#0369a1' }}>Loterías Convencionales</span>
+                  </div>
+                  <span style={{ fontSize: '0.7rem', fontWeight: 700, padding: '2px 6px', borderRadius: '4px', backgroundColor: '#e0f2fe', color: '#0369a1' }}>
+                    {trad.tickets} tickets
+                  </span>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.5rem', backgroundColor: '#fff', borderRadius: '8px', padding: '0.75rem', border: '1px solid #e0f2fe' }}>
+                  <div>
+                    <span style={{ fontSize: '0.68rem', color: '#64748b', display: 'block' }}>Venta Bruta</span>
+                    <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a' }}>${trad.ventas.toFixed(2)}</span>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.68rem', color: '#64748b', display: 'block' }}>Premios Pagados</span>
+                    <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#dc2626' }}>${trad.premios.toFixed(2)}</span>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.68rem', color: '#64748b', display: 'block' }}>Comisiones</span>
+                    <span style={{ fontSize: '0.9rem', fontWeight: 700, color: '#d97706' }}>${trad.comisiones.toFixed(2)}</span>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.68rem', color: '#64748b', display: 'block' }}>% Premiación</span>
+                    <span style={{ fontSize: '0.9rem', fontWeight: 700, color: trad.payoutRatio > 70 ? '#dc2626' : '#16a34a' }}>
+                      {trad.payoutRatio.toFixed(1)}%
+                    </span>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.5rem 0.75rem', borderRadius: '8px', backgroundColor: trad.neto >= 0 ? '#dcfce7' : '#fee2e2', border: `1px solid ${trad.neto >= 0 ? '#86efac' : '#fca5a5'}` }}>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 700, color: trad.neto >= 0 ? '#166534' : '#991b1b' }}>Ganancia Neta Tradicional</span>
+                  <span style={{ fontSize: '1.1rem', fontWeight: 900, color: trad.neto >= 0 ? '#15803d' : '#b91c1c' }}>
+                    ${trad.neto.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Tarjeta La Granjita */}
+              <div style={{ border: '1px solid #bbf7d0', backgroundColor: '#f0fdf4', borderRadius: '10px', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <span style={{ backgroundColor: '#16a34a', color: '#fff', padding: '2px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 800 }}>GRANJITA</span>
+                    <span style={{ fontWeight: 800, fontSize: '0.95rem', color: '#166534' }}>🚜 La Granjita (Animalitos)</span>
+                  </div>
+                  <span style={{ fontSize: '0.7rem', fontWeight: 700, padding: '2px 6px', borderRadius: '4px', backgroundColor: '#dcfce7', color: '#166534' }}>
+                    {gran.tickets} tickets
+                  </span>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.5rem', backgroundColor: '#fff', borderRadius: '8px', padding: '0.75rem', border: '1px solid #dcfce7' }}>
+                  <div>
+                    <span style={{ fontSize: '0.68rem', color: '#64748b', display: 'block' }}>Venta Bruta</span>
+                    <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a' }}>${gran.ventas.toFixed(2)}</span>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.68rem', color: '#64748b', display: 'block' }}>Premios Pagados</span>
+                    <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#dc2626' }}>${gran.premios.toFixed(2)}</span>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.68rem', color: '#64748b', display: 'block' }}>Comisiones</span>
+                    <span style={{ fontSize: '0.9rem', fontWeight: 700, color: '#d97706' }}>${gran.comisiones.toFixed(2)}</span>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.68rem', color: '#64748b', display: 'block' }}>% Premiación</span>
+                    <span style={{ fontSize: '0.9rem', fontWeight: 700, color: gran.payoutRatio > 70 ? '#dc2626' : '#16a34a' }}>
+                      {gran.payoutRatio.toFixed(1)}%
+                    </span>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.5rem 0.75rem', borderRadius: '8px', backgroundColor: gran.neto >= 0 ? '#dcfce7' : '#fee2e2', border: `1px solid ${gran.neto >= 0 ? '#86efac' : '#fca5a5'}` }}>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 700, color: gran.neto >= 0 ? '#166534' : '#991b1b' }}>Ganancia Neta Granjita</span>
+                  <span style={{ fontSize: '1.1rem', fontWeight: 900, color: gran.neto >= 0 ? '#15803d' : '#b91c1c' }}>
+                    ${gran.neto.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* COMPARATIVA DIARIA POR MODALIDAD ($0.20 vs $0.25) */}
       {(() => {

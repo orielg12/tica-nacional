@@ -2,6 +2,7 @@ import { getLocalISODate, getStartOfDayUTC, getEndOfDayUTC } from '../../utils/d
 import { useState, useEffect } from 'react';
 import { supabase } from '../../utils/supabase';
 import { useStore } from '../../store/useStore';
+import { isGranjitaLottery } from '../../utils/lotteryRules';
 import { Search, Printer } from 'lucide-react';
 import { BluetoothSerial } from '@e-is/capacitor-bluetooth-serial';
 
@@ -22,7 +23,7 @@ export default function Sales() {
     try {
       const { data, error } = await supabase
         .from('tickets')
-        .select('*, ticket_numbers(amount)')
+        .select('*, ticket_numbers(amount, draw_id)')
         .eq('vendor_id', store.currentUser?.username || 'vendedor_desconocido')
         .gte('created_at', getStartOfDayUTC(startDate))
         .lte('created_at', getEndOfDayUTC(endDate))
@@ -89,6 +90,9 @@ export default function Sales() {
   let sales025 = 0;
   let tickets020 = 0;
   let tickets025 = 0;
+  let salesGranjita = 0;
+  let salesTraditional = 0;
+  let ticketsGranjitaCount = 0;
   const ticketModalityMap: Record<string, '0.20' | '0.25'> = {};
 
   const validTickets = tickets.filter(t => t.status !== 'cancelled');
@@ -100,6 +104,14 @@ export default function Sales() {
     const mod = isQuarter ? '0.25' : '0.20';
     ticketModalityMap[t.id] = mod;
 
+    const isGranjita = numbers.some((tn: any) => isGranjitaLottery(tn.draw_id));
+    if (isGranjita) {
+      salesGranjita += amt;
+      ticketsGranjitaCount += 1;
+    } else {
+      salesTraditional += amt;
+    }
+
     if (mod === '0.25') {
       sales025 += amt;
       tickets025 += 1;
@@ -108,6 +120,8 @@ export default function Sales() {
       tickets020 += 1;
     }
   });
+
+  const hasGranjita = salesGranjita > 0;
 
   const totalSales = sales020 + sales025;
   const activeCount = validTickets.length;
@@ -119,6 +133,11 @@ export default function Sales() {
   const handlePrintReport = async () => {
     const vendorName = store.currentUser?.username || 'VENDEDOR';
     const nowStr = new Date().toLocaleString('es-PA');
+    const granjitaSection = hasGranjita ? `
+--------------------------------
+TRAD. vs LA GRANJITA:
+Tradicional:    $${salesTraditional.toFixed(2)}
+La Granjita (${ticketsGranjitaCount} tks): $${salesGranjita.toFixed(2)}` : '';
 
     const reportString = 
 `================================
@@ -130,7 +149,7 @@ Rango: ${startDate} al ${endDate}
 --------------------------------
 DESGLOSE POR MODALIDAD:
 Venta $0.20 (${tickets020} tks):  $${sales020.toFixed(2)}
-Venta $0.25 (${tickets025} tks):  $${sales025.toFixed(2)}
+Venta $0.25 (${tickets025} tks):  $${sales025.toFixed(2)}${granjitaSection}
 --------------------------------
 TOTAL VENTA BRUTA:  $${totalSales.toFixed(2)}
 Tickets Válidos:    ${activeCount}
@@ -254,6 +273,26 @@ TOTAL A ENTREGAR:   $${totalNet.toFixed(2)}
               </div>
             </div>
 
+            {/* Granjita breakdown — SOLO si hubo ventas Granjita en el periodo */}
+            {hasGranjita && (
+              <div className="bg-green-950/40 border border-green-700/60 rounded-lg p-2.5 mt-1">
+                <div className="flex items-center justify-between text-xs text-green-400 font-bold uppercase mb-1">
+                  <span>🚜 Tradicional vs La Granjita</span>
+                  <span className="text-[10px] bg-green-900/60 px-1.5 py-0.5 rounded text-green-200 font-mono">{ticketsGranjitaCount} Granjita</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="bg-slate-900/60 rounded-lg p-2">
+                    <div className="text-[10px] text-gray-500 uppercase font-bold">Tradicional</div>
+                    <div className="text-base font-black text-sky-300">${salesTraditional.toFixed(2)}</div>
+                  </div>
+                  <div className="bg-slate-900/60 rounded-lg p-2">
+                    <div className="text-[10px] text-green-400 uppercase font-bold">🚜 Granjita</div>
+                    <div className="text-base font-black text-green-300">${salesGranjita.toFixed(2)}</div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Total Venta Consolidada (Junto) */}
             <div className="flex justify-between items-center text-sm pt-1 border-t border-slate-800">
                <span className="text-gray-200 font-bold">Total Venta Bruta (0.20 + 0.25):</span>
@@ -289,25 +328,33 @@ TOTAL A ENTREGAR:   $${totalNet.toFixed(2)}
           <div className="flex-1 flex flex-col mt-4 min-h-0">
               <h4 className="text-white opacity-50 mb-2 flex-none">Histórico de Movimientos</h4>
               <div className="flex-1 overflow-y-auto flex flex-col gap-sm pb-24 no-scrollbar">
-                {tickets.map(t => (
-                  <div key={t.id} className="surface flex-col gap-sm" style={{ padding: 'var(--spacing-md)', opacity: t.status === 'cancelled' ? 0.6 : 1, backgroundColor: '#1e293b', borderRadius: '8px' }}>
-                     <div className="flex justify-between items-center" style={{ borderBottom: '1px solid #334155', paddingBottom: '0.5rem' }}>
-                        <div className="flex items-center gap-2">
-                           <span className="text-bold text-white" style={{ fontSize: '0.9rem' }}>{t.id.split('-')[0] || t.id}</span>
-                           <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${ticketModalityMap[t.id] === '0.25' ? 'bg-purple-900/60 text-purple-300 border border-purple-700/50' : 'bg-sky-900/60 text-sky-300 border border-sky-700/50'}`}>
-                              ${ticketModalityMap[t.id] || '0.20'}
-                           </span>
-                        </div>
-                        <span className={t.status === 'cancelled' ? 'text-red-400 font-bold' : 'text-teal-400 font-bold'}>
-                          ${parseFloat(t.total_amount).toFixed(2)}
-                        </span>
-                     </div>
-                     <div className="flex justify-between items-center text-gray-400" style={{ fontSize: '0.8rem' }}>
-                        <span>{(t.created_at).replace('T', ' ').slice(0, 16)}</span>
-                        <span>{t.status === 'cancelled' ? 'Anulado' : 'Válido'}</span>
-                     </div>
-                  </div>
-                ))}
+                {tickets.map(t => {
+                  const isGranjitaTicket = (t.ticket_numbers || []).some((tn: any) => isGranjitaLottery(tn.draw_id));
+                  return (
+                    <div key={t.id} className="surface flex-col gap-sm" style={{ padding: 'var(--spacing-md)', opacity: t.status === 'cancelled' ? 0.6 : 1, backgroundColor: '#1e293b', borderRadius: '8px' }}>
+                       <div className="flex justify-between items-center" style={{ borderBottom: '1px solid #334155', paddingBottom: '0.5rem' }}>
+                          <div className="flex items-center gap-2">
+                             <span className="text-bold text-white" style={{ fontSize: '0.9rem' }}>{t.id.split('-')[0] || t.id}</span>
+                             <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${ticketModalityMap[t.id] === '0.25' ? 'bg-purple-900/60 text-purple-300 border border-purple-700/50' : 'bg-sky-900/60 text-sky-300 border border-sky-700/50'}`}>
+                                ${ticketModalityMap[t.id] || '0.20'}
+                             </span>
+                             {isGranjitaTicket && (
+                               <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-green-900/60 text-green-300 border border-green-700/50">
+                                 🚜 Granjita
+                               </span>
+                             )}
+                          </div>
+                          <span className={t.status === 'cancelled' ? 'text-red-400 font-bold' : 'text-teal-400 font-bold'}>
+                            ${parseFloat(t.total_amount).toFixed(2)}
+                          </span>
+                       </div>
+                       <div className="flex justify-between items-center text-gray-400" style={{ fontSize: '0.8rem' }}>
+                          <span>{(t.created_at).replace('T', ' ').slice(0, 16)}</span>
+                          <span>{t.status === 'cancelled' ? 'Anulado' : 'Válido'}</span>
+                       </div>
+                    </div>
+                  );
+                })}
                 {tickets.length === 0 && <p className="text-secondary text-center mt-4">No hay ventas registradas en las fechas indicadas.</p>}
               </div>
           </div>

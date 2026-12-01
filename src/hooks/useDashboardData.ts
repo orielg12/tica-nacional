@@ -2,6 +2,7 @@ import { getLocalISODate, getStartOfDayUTC } from '../utils/dateUtils';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { supabase } from '../utils/supabase';
 import { useStore } from '../store/useStore';
+import { isGranjitaLottery } from '../utils/lotteryRules';
 
 export interface WeeklySales {
   day: string;
@@ -11,6 +12,15 @@ export interface WeeklySales {
 }
 
 export interface ModalityStats {
+  ventas: number;
+  premios: number;
+  comisiones: number;
+  neto: number;
+  tickets: number;
+  payoutRatio: number;
+}
+
+export interface GranjitaMetrics {
   ventas: number;
   premios: number;
   comisiones: number;
@@ -40,6 +50,8 @@ interface DashboardMetrics {
   modality020: ModalityStats;
   modality025: ModalityStats;
   weeklyModality: WeeklyModality[];
+  granjita: GranjitaMetrics;
+  traditional: GranjitaMetrics;
 }
 
 const emptyModalityStats: ModalityStats = {
@@ -51,7 +63,19 @@ const emptyModalityStats: ModalityStats = {
   payoutRatio: 0
 };
 
-export function useDashboardData(selectedDateStr?: string) {
+const emptyGranjitaMetrics: GranjitaMetrics = {
+  ventas: 0,
+  premios: 0,
+  comisiones: 0,
+  neto: 0,
+  tickets: 0,
+  payoutRatio: 0
+};
+
+export function useDashboardData(
+  selectedDateStr?: string, 
+  granjitaFilter: 'all' | 'no_granjita' | 'only_granjita' = 'all'
+) {
   const [metrics, setMetrics] = useState<DashboardMetrics>({
     ventasBrutas: 0,
     comisiones: 0,
@@ -64,7 +88,9 @@ export function useDashboardData(selectedDateStr?: string) {
     monthlySales: [],
     modality020: emptyModalityStats,
     modality025: emptyModalityStats,
-    weeklyModality: []
+    weeklyModality: [],
+    granjita: emptyGranjitaMetrics,
+    traditional: emptyGranjitaMetrics
   });
   const [loading, setLoading] = useState(true);
 
@@ -102,7 +128,7 @@ export function useDashboardData(selectedDateStr?: string) {
       // 1. Gross Sales (Tickets de últimos 30 días para el gráfico mensual)
       let query = supabase
         .from('tickets')
-        .select('id, created_at, total_amount, status, vendor_id, ticket_numbers(amount)')
+        .select('id, created_at, total_amount, status, vendor_id, ticket_numbers(amount, draw_id)')
         .gte('created_at', getStartOfDayUTC(thirtyDaysAgoStr));
 
       if (subAdminVendorIds && subAdminVendorIds.length > 0) {
@@ -113,17 +139,35 @@ export function useDashboardData(selectedDateStr?: string) {
 
       if (ticketsErr) throw ticketsErr;
 
-      const validTickets = ticketsData?.filter(t => t.status !== 'cancelled') || [];
+      // Mapear tickets para identificar si corresponden a La Granjita
+      const ticketGranjitaMap: Record<string, boolean> = {};
+      (ticketsData || []).forEach(t => {
+        const isGranjita = (t.ticket_numbers || []).some((tn: any) => isGranjitaLottery(tn.draw_id));
+        ticketGranjitaMap[t.id] = isGranjita;
+      });
+
+      const allValidTickets = ticketsData?.filter(t => t.status !== 'cancelled') || [];
+      const allTodaysTickets = allValidTickets.filter(t => getLocalISODate(new Date(t.created_at)) === todayStr);
+
+      // Filtrar según granjitaFilter para las métricas del dashboard
+      const validTickets = allValidTickets.filter(t => {
+        const isG = ticketGranjitaMap[t.id];
+        if (granjitaFilter === 'no_granjita') return !isG;
+        if (granjitaFilter === 'only_granjita') return isG;
+        return true;
+      });
+
       const todaysTickets = validTickets.filter(t => getLocalISODate(new Date(t.created_at)) === todayStr);
       const ventasBrutas = todaysTickets.reduce((acc, t) => acc + parseFloat(t.total_amount || '0'), 0);
       const ticketsVendidos = todaysTickets.length;
 
       // Extraer Covers y Payouts de últimos 30 días
-      // Sub-admins no tienen acceso a cubiertas globales
-      const { data: coversData } = isSubAdmin ? { data: [] } : await supabase
+      // Sub-admins y vista 'only_granjita' no tienen acceso a cubiertas globales
+      const { data: rawCoversData } = (isSubAdmin || granjitaFilter === 'only_granjita') ? { data: [] } : await supabase
         .from('covers')
         .select('created_at, excess_amount')
         .gte('created_at', getStartOfDayUTC(thirtyDaysAgoStr));
+      const coversData = rawCoversData || [];
 
       let payoutsQuery = supabase
         .from('payouts')
@@ -170,6 +214,11 @@ export function useDashboardData(selectedDateStr?: string) {
       });
 
       (payoutsData || []).forEach(p => {
+         const isG = (p.ticket_id && ticketGranjitaMap[p.ticket_id]) || false;
+         // Si se aplica filtro de granjita, excluir premios que no correspondan en el gráfico mensual/semanal
+         if (granjitaFilter === 'no_granjita' && isG) return;
+         if (granjitaFilter === 'only_granjita' && !isG) return;
+
          // Si el premio tiene ticket_id, atribuir el gasto a la fecha en que se jugó el ticket (ayer u otro día),
          // de modo que no descuente premios viejos de la venta de hoy
          const dStr = (p.ticket_id && ticketDateMap[p.ticket_id]) 
@@ -336,6 +385,70 @@ export function useDashboardData(selectedDateStr?: string) {
         net025: d.sales025 - d.payouts025
       }));
 
+      // Cálculo de métricas específicas para La Granjita y Tradicional de hoy
+      let granjitaVentas = 0, granjitaTicketsCount = 0, granjitaComisiones = 0;
+      let tradVentas = 0, tradTicketsCount = 0, tradComisiones = 0;
+
+      allTodaysTickets.forEach((t: any) => {
+        const amount = parseFloat(t.total_amount || '0');
+        const vid = t.vendor_id?.toString() || 'desconocido';
+        const commPerc = commissionMap[vid] || 0;
+        const comm = amount * (commPerc / 100);
+        const isG = ticketGranjitaMap[t.id];
+
+        if (isG) {
+          granjitaVentas += amount;
+          granjitaTicketsCount += 1;
+          granjitaComisiones += comm;
+        } else {
+          tradVentas += amount;
+          tradTicketsCount += 1;
+          tradComisiones += comm;
+        }
+      });
+
+      let granjitaPremios = 0;
+      let tradPremios = 0;
+
+      (payoutsData || []).forEach(p => {
+        if (p.paid_by === 'EXTERNAL_BANK_REIMBURSEMENT') return;
+        const dStr = (p.ticket_id && ticketDateMap[p.ticket_id]) 
+          ? ticketDateMap[p.ticket_id] 
+          : getLocalISODate(new Date(p.created_at));
+
+        if (dStr === todayStr) {
+          const amt = parseFloat(p.amount || '0');
+          const isG = (p.ticket_id && ticketGranjitaMap[p.ticket_id]) || false;
+          if (isG) {
+            granjitaPremios += amt;
+          } else {
+            tradPremios += amt;
+          }
+        }
+      });
+
+      const granjitaNeto = granjitaVentas - granjitaComisiones - granjitaPremios;
+      const granjitaRatio = granjitaVentas > 0 ? (granjitaPremios / granjitaVentas) * 100 : 0;
+      const granjitaMetrics: GranjitaMetrics = {
+        ventas: granjitaVentas,
+        premios: granjitaPremios,
+        comisiones: granjitaComisiones,
+        neto: granjitaNeto,
+        tickets: granjitaTicketsCount,
+        payoutRatio: granjitaRatio
+      };
+
+      const tradNeto = tradVentas - tradComisiones - tradPremios;
+      const tradRatio = tradVentas > 0 ? (tradPremios / tradVentas) * 100 : 0;
+      const traditionalMetrics: GranjitaMetrics = {
+        ventas: tradVentas,
+        premios: tradPremios,
+        comisiones: tradComisiones,
+        neto: tradNeto,
+        tickets: tradTicketsCount,
+        payoutRatio: tradRatio
+      };
+
       // 3. Dinero Cubierto y Premios (hoy)
       const dineroCubierto = monthMap[todayStr]?.covers || 0;
       const premiosPagados = monthMap[todayStr]?.payouts || 0;
@@ -357,7 +470,9 @@ export function useDashboardData(selectedDateStr?: string) {
            monthlySales,
            modality020,
            modality025,
-           weeklyModality
+           weeklyModality,
+           granjita: granjitaMetrics,
+           traditional: traditionalMetrics
          });
       }
     } catch (error) {
@@ -365,7 +480,7 @@ export function useDashboardData(selectedDateStr?: string) {
     } finally {
       if (loading) setLoading(false);
     }
-  }, [selectedDateStr]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedDateStr, granjitaFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Dispara fetchMetrics una sola vez por ráfaga de eventos Realtime
   const debouncedFetch = useCallback(() => {

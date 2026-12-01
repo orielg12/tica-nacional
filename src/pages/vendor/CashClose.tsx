@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { supabase } from '../../utils/supabase';
 import { useStore } from '../../store/useStore';
 import { getLocalISODate, getStartOfDayUTC, getEndOfDayUTC } from '../../utils/dateUtils';
+import { isGranjitaLottery } from '../../utils/lotteryRules';
 import { Printer, Calendar, Banknote } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { BluetoothSerial } from '@e-is/capacitor-bluetooth-serial';
@@ -19,6 +20,12 @@ export default function CashClose() {
   const [totalPayouts, setTotalPayouts] = useState(0);
   const [payouts020, setPayouts020] = useState(0);
   const [payouts025, setPayouts025] = useState(0);
+  // Granjita state
+  const [salesGranjita, setSalesGranjita] = useState(0);
+  const [salesTraditional, setSalesTraditional] = useState(0);
+  const [ticketsGranjita, setTicketsGranjita] = useState(0);
+  const [payoutsGranjita, setPayoutsGranjita] = useState(0);
+  const [payoutsTraditional, setPayoutsTraditional] = useState(0);
   
   const commissionPerc = store.currentUser?.commission || 0;
   const targetDate = getLocalISODate();
@@ -31,7 +38,7 @@ export default function CashClose() {
       // 1. Fetch Sales for Today with ticket_numbers to identify modality
       const { data: tickets, error: tErr } = await supabase
         .from('tickets')
-        .select('id, total_amount, status, created_at, ticket_numbers(amount)')
+        .select('id, total_amount, status, created_at, ticket_numbers(amount, draw_id)')
         .eq('vendor_id', vendorId)
         .gte('created_at', getStartOfDayUTC(targetDate))
         .lte('created_at', getEndOfDayUTC(targetDate));
@@ -41,7 +48,11 @@ export default function CashClose() {
       let s025 = 0;
       let t020 = 0;
       let t025 = 0;
+      let sGranjita = 0;
+      let sTrad = 0;
+      let tGranjita = 0;
       const ticketModalityMap: Record<string, '0.20' | '0.25'> = {};
+      const ticketGranjitaMap: Record<string, boolean> = {};
 
       if (!tErr && tickets) {
         tickets.forEach(t => {
@@ -59,6 +70,17 @@ export default function CashClose() {
              const mod = isQuarter ? '0.25' : '0.20';
              ticketModalityMap[t.id] = mod;
 
+             // Detect if this is a Granjita ticket
+             const isGranjita = numbers.some((tn: any) => isGranjitaLottery(tn.draw_id));
+             ticketGranjitaMap[t.id] = isGranjita;
+
+             if (isGranjita) {
+               sGranjita += amt;
+               tGranjita += 1;
+             } else {
+               sTrad += amt;
+             }
+
              if (isQuarter) {
                s025 += amt;
                t025 += 1;
@@ -74,12 +96,17 @@ export default function CashClose() {
       setSales025(s025);
       setTickets020(t020);
       setTickets025(t025);
+      setSalesGranjita(sGranjita);
+      setSalesTraditional(sTrad);
+      setTicketsGranjita(tGranjita);
 
       // 2. Fetch Payouts for Today's Tickets
       const vendorDbId = store.currentUser?.id || '00000000-0000-0000-0000-000000000000';
       let payoutsCalc = 0;
       let p020 = 0;
       let p025 = 0;
+      let pGranjita = 0;
+      let pTrad = 0;
       if (tickets && tickets.length > 0) {
          const ticketIds = tickets.map(t => t.id);
          const { data: payouts, error: pErr } = await supabase
@@ -98,12 +125,16 @@ export default function CashClose() {
               } else {
                 p020 += pAmt;
               }
+              const isG = (p.ticket_id && ticketGranjitaMap[p.ticket_id]) || false;
+              if (isG) pGranjita += pAmt; else pTrad += pAmt;
             });
          }
       }
       setTotalPayouts(payoutsCalc);
       setPayouts020(p020);
       setPayouts025(p025);
+      setPayoutsGranjita(pGranjita);
+      setPayoutsTraditional(pTrad);
 
     } catch (e) {
       console.error(e);
@@ -119,8 +150,15 @@ export default function CashClose() {
 
   const totalCommission = totalSales * (commissionPerc / 100);
   const totalNet = totalSales - totalCommission - totalPayouts;
+  const hasGranjita = salesGranjita > 0;
 
   const handlePrintZ = async () => {
+     const granjitaSection = hasGranjita ? `
+--------------------------------
+DESGLOSE TRADICIONAL vs GRANJITA:
+Trad. (${tickets020 + tickets025 - ticketsGranjita} tks):  $${salesTraditional.toFixed(2)}
+La Granjita (${ticketsGranjita} tks): $${salesGranjita.toFixed(2)}` : '';
+
      const text = `${store.ticketHeader}
 --------------------------------
 CIERRE DE CAJA "Z"
@@ -129,7 +167,7 @@ Cajero: ${store.currentUser?.name || store.currentUser?.username || 'Vendedor'}
 --------------------------------
 DESGLOSE POR MODALIDAD:
 Venta $0.20 (${tickets020} tks):  $${sales020.toFixed(2)}
-Venta $0.25 (${tickets025} tks):  $${sales025.toFixed(2)}
+Venta $0.25 (${tickets025} tks):  $${sales025.toFixed(2)}${granjitaSection}
 --------------------------------
 TOTAL VENTA BRUTA:  $${totalSales.toFixed(2)}
 Comision (${commissionPerc}%):   -$${totalCommission.toFixed(2)}
@@ -215,6 +253,28 @@ ${store.ticketFooter}
                   )}
                </div>
             </div>
+
+            {/* Sección Granjita — SOLO si se vendió algo */}
+            {hasGranjita && (
+               <div className="bg-green-950/40 border border-green-700/60 rounded-xl p-3 flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between mb-0.5">
+                     <span className="text-[11px] font-bold text-green-400 uppercase tracking-wide">🚜 La Granjita vs Tradicional</span>
+                     <span className="text-[10px] bg-green-900/60 text-green-200 px-1.5 py-0.5 rounded font-mono font-semibold">{ticketsGranjita} tks Granjita</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                     <div className="bg-slate-900/60 rounded-lg p-2">
+                        <div className="text-[10px] text-gray-500 uppercase font-bold">Tradicional</div>
+                        <div className="text-base font-black text-sky-300">${salesTraditional.toFixed(2)}</div>
+                        {payoutsTraditional > 0 && <div className="text-[10px] text-red-400">Premios: -${payoutsTraditional.toFixed(2)}</div>}
+                     </div>
+                     <div className="bg-slate-900/60 rounded-lg p-2">
+                        <div className="text-[10px] text-green-400 uppercase font-bold">🚜 Granjita</div>
+                        <div className="text-base font-black text-green-300">${salesGranjita.toFixed(2)}</div>
+                        {payoutsGranjita > 0 && <div className="text-[10px] text-red-400">Premios: -${payoutsGranjita.toFixed(2)}</div>}
+                     </div>
+                  </div>
+               </div>
+            )}
 
             {/* Total Venta Consolidada (Junto) */}
             <div className="bg-slate-800/60 border border-slate-700/60 p-4 rounded-xl flex flex-col gap-2.5">
