@@ -358,7 +358,6 @@ export default function GranjitaPOS() {
                 if (val) {
                   const l = lotteries.find(l => l.id === val);
                   if (l) {
-                    store.clearLotteries();
                     store.toggleLottery(l);
                   }
                 }

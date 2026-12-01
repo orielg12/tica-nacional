@@ -440,16 +440,18 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Resumen rápido de La Granjita vs Tradicional de hoy */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.78rem', flexWrap: 'wrap' }}>
-          <span style={{ color: '#475569' }}>
-            Tradicional: <strong>${(metrics.traditional?.ventas || 0).toFixed(2)}</strong> ({metrics.traditional?.tickets || 0} tks)
-          </span>
-          <span style={{ color: '#cbd5e1' }}>|</span>
-          <span style={{ color: '#16a34a', fontWeight: 800 }}>
-            🚜 La Granjita: ${(metrics.granjita?.ventas || 0).toFixed(2)} ({metrics.granjita?.tickets || 0} tks)
-          </span>
-        </div>
+        {/* Resumen rápido de La Granjita vs Tradicional — solo visible al elegir la opción La Granjita */}
+        {granjitaFilter === 'only_granjita' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.78rem', flexWrap: 'wrap' }}>
+            <span style={{ color: '#475569' }}>
+              Tradicional: <strong>${(metrics.traditional?.ventas || 0).toFixed(2)}</strong> ({metrics.traditional?.tickets || 0} tks)
+            </span>
+            <span style={{ color: '#cbd5e1' }}>|</span>
+            <span style={{ color: '#16a34a', fontWeight: 800 }}>
+              🚜 La Granjita: ${(metrics.granjita?.ventas || 0).toFixed(2)} ({metrics.granjita?.tickets || 0} tks)
+            </span>
+          </div>
+        )}
       </div>
       <style>{`
         @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
@@ -467,8 +469,8 @@ export default function Dashboard() {
         <MetricCard title="REEMBOLSOS BANCA" value={`$${metrics.reembolsoRespaldo.toFixed(2)}`} icon={<ShieldAlert size={18}/>} color="#10b981" />
       </div>
 
-      {/* COMPARATIVA DIARIA: LOTERÍA TRADICIONAL vs LA GRANJITA */}
-      {(() => {
+      {/* COMPARATIVA DIARIA: LOTERÍA TRADICIONAL vs LA GRANJITA — solo visible al seleccionar la opción Solo La Granjita */}
+      {granjitaFilter === 'only_granjita' && (() => {
         const trad = metrics.traditional || { ventas: 0, premios: 0, comisiones: 0, neto: 0, tickets: 0, payoutRatio: 0 };
         const gran = metrics.granjita || { ventas: 0, premios: 0, comisiones: 0, neto: 0, tickets: 0, payoutRatio: 0 };
         const totalSalesTg = trad.ventas + gran.ventas;

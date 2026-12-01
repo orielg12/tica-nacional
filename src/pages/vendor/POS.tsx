@@ -976,7 +976,6 @@ export default function POS() {
                   if (val) {
                      const selectedLotto = lotteries.find(l => l.id === val);
                      if (selectedLotto) {
-                        store.clearLotteries();
                         store.toggleLottery(selectedLotto);
                      }
                   }

@@ -353,7 +353,6 @@ export default function PaletPOS() {
                   if (val) {
                      const selectedLotto = lotteries.find(l => l.id === val);
                      if (selectedLotto) {
-                        store.clearLotteries();
                         store.toggleLottery(selectedLotto);
                      }
                   }
