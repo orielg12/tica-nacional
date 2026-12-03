@@ -890,7 +890,7 @@ export default function POS() {
   useEffect(() => {
     const meta = document.querySelector('meta[name="viewport"]');
     if (meta) {
-       meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no');
+       meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content');
     }
 
     if (Capacitor.isNativePlatform()) {
@@ -949,7 +949,7 @@ export default function POS() {
     <div className={`flex w-full h-full ${bgBase} overflow-hidden ${textPrimary} ${isDesktop ? 'flex-row' : 'flex-col'}`}>
       
       {/* COLUMNA IZQUIERDA: Entradas, Sorteos y Teclado */}
-      <div className={`flex flex-col ${bgBase} no-scrollbar ${isDesktop ? 'flex-1 h-full overflow-y-auto' : 'flex-1 h-full'}`}>
+      <div className={`flex flex-col min-h-0 ${bgBase} no-scrollbar flex-1 h-full overflow-y-auto`}>
         
         {/* SELECTOR DE SORTEO COMPACTO */}
         <div className={`flex-none ${bgPanel} px-3 py-2 lg:px-6 lg:py-4 border-b ${borderPanel} z-10 w-full overflow-hidden shadow-md`}>
@@ -1072,7 +1072,7 @@ export default function POS() {
 
         {/* ÁREA DE JUGADAS MÓVIL */}
         {!isDesktop && (
-          <div className={`flex-1 overflow-y-auto ${bgCart} p-3 no-scrollbar w-full`}>
+          <div className={`flex-1 min-h-[72px] overflow-y-auto ${bgCart} p-2.5 sm:p-3 no-scrollbar w-full`}>
             {renderCartList(false)}
           </div>
         )}
@@ -1219,8 +1219,8 @@ export default function POS() {
 
       {/* MODAL DE TICKET */}
       {showCheckoutModal && !printedTicket && (
-        <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-gray-800 w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-slide-up border border-gray-700">
+        <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center modal-safe-container backdrop-blur-sm">
+          <div className="bg-gray-800 w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden flex flex-col modal-safe-panel animate-slide-up border border-gray-700">
             <div className="bg-gray-900 p-4 border-b border-gray-700 flex justify-between items-center">
                <h3 className="text-white font-bold text-lg flex items-center gap-2"><PrinterIcon size={18}/> Confirma Venta</h3>
                <button onClick={() => setShowCheckoutModal(false)} className="text-gray-500 active:text-white p-2 bg-gray-800 rounded-full">
@@ -1414,8 +1414,8 @@ export default function POS() {
 
       {/* TICKET FINALIZADO MODAL */}
       {printedTicket && (
-        <div className="fixed inset-0 bg-black/90 z-[110] flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-white text-black w-full max-w-sm rounded-xl flex flex-col shadow-2xl overflow-hidden animate-slide-up max-h-[85vh]">
+        <div className="fixed inset-0 bg-black/90 z-[110] flex items-center justify-center modal-safe-container backdrop-blur-sm">
+          <div className="bg-white text-black w-full max-w-sm rounded-xl flex flex-col shadow-2xl overflow-hidden animate-slide-up modal-safe-panel">
             <div className="p-3 bg-gray-100 border-b flex justify-between items-center">
                 <span className="font-bold text-green-600 text-sm flex items-center gap-1">Venta Exitosa ✅</span>
             </div>
@@ -1497,8 +1497,8 @@ export default function POS() {
 
       {/* MODAL DE REPETIR JUGADA */}
       {showRepeatModal && (
-        <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-gray-800 w-full max-w-md rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-slide-up border border-gray-700 text-white">
+        <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center modal-safe-container backdrop-blur-sm">
+          <div className="bg-gray-800 w-full max-w-md rounded-2xl shadow-2xl overflow-hidden flex flex-col modal-safe-panel animate-slide-up border border-gray-700 text-white">
             <div className="bg-gray-900 p-4 border-b border-gray-700 flex justify-between items-center">
                <h3 className="text-white font-bold text-lg flex items-center gap-2"><Copy size={18}/> Repetir Jugada Anterior</h3>
                <button onClick={() => setShowRepeatModal(false)} className="text-gray-500 active:text-white p-2 bg-gray-800 rounded-full">
@@ -1593,8 +1593,8 @@ export default function POS() {
 
       {/* MODAL DE IMPORTAR JUGADA */}
       {showImportModal && (
-<div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-gray-800 w-full max-w-md rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-slide-up border border-gray-700 text-white">
+<div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center modal-safe-container backdrop-blur-sm">
+          <div className="bg-gray-800 w-full max-w-md rounded-2xl shadow-2xl overflow-hidden flex flex-col modal-safe-panel animate-slide-up border border-gray-700 text-white">
             <div className="bg-gray-900 p-4 border-b border-gray-700 flex justify-between items-center">
                <h3 className="text-white font-bold text-lg flex items-center gap-2"><FileText size={18}/> Importar de WhatsApp</h3>
                <button onClick={() => { setShowImportModal(false); setImportText(''); }} className="text-gray-500 active:text-white p-2 bg-gray-800 rounded-full">
@@ -1712,11 +1712,11 @@ export default function POS() {
       {/* POPUP DECENAS (long press) */}
       {decadePopup && (
         <div
-          className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm"
+          className="fixed inset-0 z-[200] flex items-center justify-center modal-safe-container bg-black/60 backdrop-blur-sm"
           onClick={() => setDecadePopup(null)}
         >
           <div
-            className="bg-gray-800 border-2 border-teal-500 rounded-2xl p-5 shadow-2xl min-w-[280px] text-center"
+            className="bg-gray-800 border-2 border-teal-500 rounded-2xl p-5 shadow-2xl w-full max-w-[300px] modal-safe-panel overflow-y-auto text-center"
             onClick={(e) => e.stopPropagation()}
           >
             <p className="text-teal-400 font-bold text-lg mb-1">📦 Decena del {decadePopup.digit}</p>

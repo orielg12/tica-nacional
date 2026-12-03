@@ -363,7 +363,10 @@ export default function TicketDetailsModal({ ticketId, onClose }: TicketDetailsM
       backgroundColor: 'rgba(0,0,0,0.7)',
       zIndex: 1000,
       display: 'flex', alignItems: 'center', justifyContent: 'center',
-      padding: '0.5rem',
+      paddingTop: 'max(0.75rem, var(--app-safe-top, 0px))',
+      paddingBottom: 'max(0.75rem, var(--app-safe-bottom, 0px))',
+      paddingLeft: 'max(0.5rem, var(--app-safe-left, 0px))',
+      paddingRight: 'max(0.5rem, var(--app-safe-right, 0px))',
       backdropFilter: 'blur(4px)'
     }}>
       <div style={{
@@ -371,7 +374,7 @@ export default function TicketDetailsModal({ ticketId, onClose }: TicketDetailsM
         borderRadius: '14px',
         width: '100%',
         maxWidth: '400px',
-        maxHeight: '96vh',
+        maxHeight: 'calc(100dvh - 1.5rem - var(--app-safe-top, 0px) - var(--app-safe-bottom, 0px))',
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',

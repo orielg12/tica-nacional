@@ -1,25 +1,41 @@
-import { getLocalISODate, getStartOfDayUTC, getEndOfDayUTC } from '../../utils/dateUtils';
+import { getStartOfDayUTC, getEndOfDayUTC, getPanamaLocalISODate, formatPanamaTime } from '../../utils/dateUtils';
 import { isGranjitaLottery, LOTTERY_SCHEDULE } from '../../utils/lotteryRules';
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../utils/supabase';
 import { useStore } from '../../store/useStore';
 import { Calendar, ArrowRight, AlertCircle, Activity, Download, ChevronDown, ChevronUp } from 'lucide-react';
+import {
+  fetchPaletPayoutsScoped,
+  fetchPaletSettings,
+  fetchPaletTickets,
+  type PaletPayoutRecord,
+} from '../../services/paletService';
+import {
+  buildRealDrawTabName,
+  formatPaletClientDisplay,
+  summarizePaletsByVendorAndDraw,
+  type PaletTicketRecord,
+  type PaletVendorSummaryEntry,
+} from '../../utils/paletRules';
 
 export default function AdminReports() {
   const store = useStore();
   const [tickets, setTickets] = useState<any[]>([]);
   const [payouts, setPayouts] = useState<any[]>([]);
   const [covers, setCovers] = useState<any[]>([]);
+  const [paletTickets, setPaletTickets] = useState<PaletTicketRecord[]>([]);
+  const [paletPayouts, setPaletPayouts] = useState<PaletPayoutRecord[]>([]);
+  const [paletCommissionPct, setPaletCommissionPct] = useState(0);
   const [loading, setLoading] = useState(false);
   
   // Debounce ref para agrupar múltiples eventos Realtime y evitar recargas masivas
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   
-  // Rango de fechas por defecto a Hoy
-  const [startDate, setStartDate] = useState(getLocalISODate());
-  const [endDate, setEndDate] = useState(getLocalISODate());
+  // Rango de fechas por defecto a Hoy (Panamá)
+  const [startDate, setStartDate] = useState(getPanamaLocalISODate());
+  const [endDate, setEndDate] = useState(getPanamaLocalISODate());
   const [selectedVendor, setSelectedVendor] = useState<string>('all');
-  const [selectedModality, setSelectedModality] = useState<'all' | '0.20' | '0.25'>('all');
+  const [selectedModality, setSelectedModality] = useState<'all' | '0.20' | '0.25' | 'palets'>('all');
   const [selectedGranjita, setSelectedGranjita] = useState<'all' | 'no_granjita' | 'only_granjita'>('all');
   const [expandedVendor, setExpandedVendor] = useState<string | null>(null);
 
@@ -91,6 +107,16 @@ export default function AdminReports() {
       if (coversData) {
         setCovers(coversData);
       }
+
+      // Cargar ventas, comisión y pagos reales PALETS del rango (aislado y autenticado)
+      const [pTickets, pCfg, pPayouts] = await Promise.all([
+        fetchPaletTickets({ startDate, endDate }).catch(() => [] as PaletTicketRecord[]),
+        fetchPaletSettings().catch(() => ({ vendorCommissionPct: 0 })),
+        fetchPaletPayoutsScoped({ startDate, endDate, dateMode: 'paid_date' }).catch(() => [] as PaletPayoutRecord[]),
+      ]);
+      setPaletTickets(pTickets);
+      setPaletCommissionPct(pCfg.vendorCommissionPct ?? 0);
+      setPaletPayouts(pPayouts);
     } catch (err) {
       console.error(err);
     } finally {
@@ -320,12 +346,138 @@ export default function AdminReports() {
   const display025Premios = isGlobal ? global025Premios : (vendorTotals[selectedVendor]?.premios025 || 0);
   const display025Net = display025Ventas - display025Comisiones - display025Premios;
 
-  // Filtrado según la Modalidad seleccionada (all, 0.20, 0.25)
-  let displayGross = baseGross;
-  let displayCommission = baseCommission;
-  let displayPrizes = basePrizes;
-  let displayNet = baseNet;
-  let displayActiveCount = baseActiveCount;
+  // --- CÁLCULO INDEPENDIENTE PALETS ($1.00 c/u) ---
+  const subAdminVendorSet = subAdminVendorIds
+    ? new Set(subAdminVendorIds.map((id) => id.toLowerCase()))
+    : null;
+
+  const paletSummary = summarizePaletsByVendorAndDraw(
+    paletTickets,
+    paletPayouts,
+    paletCommissionPct,
+    {
+      allowedVendorsLower: subAdminVendorSet,
+      selectedVendor,
+      usernameMap,
+    }
+  );
+
+  const activePaletTickets = paletSummary.scopedActiveTickets;
+  const cancelledPaletTickets = paletSummary.scopedCancelledTickets;
+  const paletUnits = paletSummary.totals.units;
+  const paletGross = paletSummary.totals.gross;
+  const paletCancelledAmount = paletSummary.totals.cancelledAmount;
+  const paletCommission = paletSummary.totals.commission;
+  const paletPrizes = paletSummary.totals.prizes;
+  const paletNet = paletSummary.totals.net;
+
+  const includePaletsInGeneral = selectedGranjita === 'all' && selectedModality === 'all';
+  const showPaletSection = selectedGranjita === 'all' && (selectedModality === 'all' || selectedModality === 'palets');
+  const includeTraditionalInBreakdown = selectedModality !== 'palets';
+
+  // Lista unificada de cajeros para el filtro (tradicional + exclusivos PALETS)
+  const allVendorDropdownIds = Array.from(
+    new Set([
+      ...Object.keys(vendorTotals),
+      ...paletTickets
+        .filter((pt) => !pt.is_simulation)
+        .map((pt) => usernameMap[pt.vendor_id] || pt.vendor_id)
+        .filter((vid) => !subAdminVendorSet || subAdminVendorSet.has(vid.toLowerCase())),
+    ])
+  ).sort((a, b) => a.localeCompare(b));
+
+  // Desglose unificado por cajero/usuario (Tradicional + PALETS separados, sin duplicar)
+  const combinedVendorKeys = Array.from(
+    new Set([
+      ...(includeTraditionalInBreakdown
+        ? Object.keys(vendorTotals).filter(
+            (vid) => selectedVendor === 'all' || vid.toLowerCase() === selectedVendor.toLowerCase()
+          )
+        : []),
+      ...(showPaletSection
+        ? Object.values(paletSummary.vendorMap).map((p) => p.vendorDisplay)
+        : []),
+    ])
+  );
+
+  const zeroTradVendor = {
+    gross: 0,
+    commission: 0,
+    prizesPaid: 0,
+    ticketCount: 0,
+    tickets020: 0,
+    ventas020: 0,
+    premios020: 0,
+    comisiones020: 0,
+    tickets025: 0,
+    ventas025: 0,
+    premios025: 0,
+    comisiones025: 0,
+    cancelledCount: 0,
+    cancelledAmount: 0,
+    lotterySalesViles: {} as Record<string, number>,
+    lotterySalesUSD: {} as Record<string, number>,
+  };
+
+  const zeroPaletVendor = (vid: string): PaletVendorSummaryEntry => ({
+    vendorKey: vid.toLowerCase(),
+    vendorDisplay: vid,
+    validTickets: 0,
+    cancelledTickets: 0,
+    cancelledAmount: 0,
+    units: 0,
+    gross: 0,
+    commission: 0,
+    prizesPaid: 0,
+    net: 0,
+    drawUnits: {},
+    drawUsd: {},
+  });
+
+  const combinedVendorRows = combinedVendorKeys
+    .map((vid) => {
+      const tRaw = includeTraditionalInBreakdown ? vendorTotals[vid] : undefined;
+      const trad = tRaw
+        ? selectedModality === '0.20'
+          ? {
+              ...tRaw,
+              ticketCount: tRaw.tickets020,
+              gross: tRaw.ventas020,
+              commission: tRaw.comisiones020,
+              prizesPaid: tRaw.premios020,
+            }
+          : selectedModality === '0.25'
+            ? {
+                ...tRaw,
+                ticketCount: tRaw.tickets025,
+                gross: tRaw.ventas025,
+                commission: tRaw.comisiones025,
+                prizesPaid: tRaw.premios025,
+              }
+            : tRaw
+        : zeroTradVendor;
+      const pal = showPaletSection ? paletSummary.vendorMap[vid.toLowerCase()] || zeroPaletVendor(vid) : zeroPaletVendor(vid);
+      const tradNet = trad.gross - trad.commission - trad.prizesPaid;
+      const totalNet = tradNet + pal.net;
+      return {
+        vendorId: vid,
+        trad,
+        palet: pal,
+        tradNet,
+        totalNet,
+        totalGross: trad.gross + pal.gross,
+        totalTickets: trad.ticketCount + pal.validTickets,
+      };
+    })
+    .filter((row) => row.totalTickets > 0 || row.totalGross > 0 || row.trad.prizesPaid > 0 || row.palet.prizesPaid > 0 || row.trad.cancelledCount > 0 || row.palet.cancelledTickets > 0)
+    .sort((a, b) => b.totalNet - a.totalNet);
+
+  // Filtrado según la Modalidad seleccionada (all, 0.20, 0.25, palets)
+  let displayGross = baseGross + (includePaletsInGeneral ? paletGross : 0);
+  let displayCommission = baseCommission + (includePaletsInGeneral ? paletCommission : 0);
+  let displayPrizes = basePrizes + (includePaletsInGeneral ? paletPrizes : 0);
+  let displayNet = baseNet + (includePaletsInGeneral ? paletNet : 0);
+  let displayActiveCount = baseActiveCount + (includePaletsInGeneral ? activePaletTickets.length : 0);
 
   if (selectedModality === '0.20') {
     displayGross = display020Ventas;
@@ -339,45 +491,116 @@ export default function AdminReports() {
     displayPrizes = display025Premios;
     displayNet = display025Net;
     displayActiveCount = display025Tickets;
+  } else if (selectedModality === 'palets') {
+    displayGross = selectedGranjita === 'all' ? paletGross : 0;
+    displayCommission = selectedGranjita === 'all' ? paletCommission : 0;
+    displayPrizes = selectedGranjita === 'all' ? paletPrizes : 0;
+    displayNet = selectedGranjita === 'all' ? paletNet : 0;
+    displayActiveCount = selectedGranjita === 'all' ? activePaletTickets.length : 0;
   }
 
-  const displayCancelledCount = selectedModality === 'all' ? baseCancelledCount : 0;
-  const displayCancelledAmount = selectedModality === 'all' ? baseCancelledAmount : 0;
+  const displayCancelledCount =
+    selectedModality === 'palets'
+      ? (selectedGranjita === 'all' ? cancelledPaletTickets.length : 0)
+      : selectedModality === 'all'
+        ? baseCancelledCount + (includePaletsInGeneral ? cancelledPaletTickets.length : 0)
+        : 0;
+  const displayCancelledAmount =
+    selectedModality === 'palets'
+      ? (selectedGranjita === 'all' ? paletCancelledAmount : 0)
+      : selectedModality === 'all'
+        ? baseCancelledAmount + (includePaletsInGeneral ? paletCancelledAmount : 0)
+        : 0;
   const displayTotalIssued = displayActiveCount + displayCancelledCount;
 
   const currentLotteryViles = isGlobal ? lotterySalesViles : (vendorTotals[selectedVendor]?.lotterySalesViles || {});
   const currentLotteryUSD = isGlobal ? lotterySalesUSD : (vendorTotals[selectedVendor]?.lotterySalesUSD || {});
-  
-  const sortedLotteries = Object.keys(currentLotteryViles)
-    .sort((a, b) => (currentLotteryUSD[b] || 0) - (currentLotteryUSD[a] || 0))
-    .map(draw => {
-       const lotteryConfig = LOTTERY_SCHEDULE.find(l => l.id === draw);
-       const name = lotteryConfig ? `${lotteryConfig.name} ${lotteryConfig.hour > 12 ? lotteryConfig.hour - 12 : (lotteryConfig.hour === 0 ? 12 : lotteryConfig.hour)}:${lotteryConfig.minute.toString().padStart(2, '0')} ${lotteryConfig.hour >= 12 ? 'PM' : 'AM'}` : draw;
-       return { 
-         id: draw, 
-         name, 
-         viles: currentLotteryViles[draw] || 0, 
-         usd: currentLotteryUSD[draw] || 0 
-       };
-    });
+
+  const traditionalTopLotteries = includeTraditionalInBreakdown
+    ? Object.keys(currentLotteryViles).map((draw) => {
+        const lotteryConfig = store.lotteriesMaster.find((l) => l.id === draw) || LOTTERY_SCHEDULE.find((l) => l.id === draw);
+        const name = lotteryConfig
+          ? `${lotteryConfig.name} ${lotteryConfig.hour > 12 ? lotteryConfig.hour - 12 : lotteryConfig.hour === 0 ? 12 : lotteryConfig.hour}:${lotteryConfig.minute.toString().padStart(2, '0')} ${lotteryConfig.hour >= 12 ? 'PM' : 'AM'}`
+          : draw;
+        return {
+          id: draw,
+          name,
+          viles: currentLotteryViles[draw] || 0,
+          usd: currentLotteryUSD[draw] || 0,
+          isPalet: false,
+        };
+      })
+    : [];
+
+  const paletTopLotteries = showPaletSection
+    ? Object.keys(paletSummary.drawUnits).map((drawId) => {
+        const lotteryConfig = store.lotteriesMaster.find((l) => l.id === drawId) || LOTTERY_SCHEDULE.find((l) => l.id === drawId);
+        const baseName = lotteryConfig ? buildRealDrawTabName(lotteryConfig) : drawId;
+        return {
+          id: `palet:${drawId}`,
+          name: `${baseName}`,
+          viles: paletSummary.drawUnits[drawId] || 0,
+          usd: paletSummary.drawUsd[drawId] || 0,
+          isPalet: true,
+        };
+      })
+    : [];
+
+  const sortedLotteries = [...traditionalTopLotteries, ...paletTopLotteries].sort((a, b) => b.usd - a.usd);
 
   const handleExportCSV = () => {
      let csvContent = "data:text/csv;charset=utf-8,\uFEFF";
-     csvContent += "ID Vendedor;Porcentaje;Cant. Tickets;Venta Bruta;Comision Retenida;Premios Pagados;Neto a Entregar\n";
-     
-     let sumPrizes = 0;
-     let sumTickets = 0;
-     Object.entries(vendorTotals).forEach(([vid, totals]) => {
-         const net = totals.gross - totals.commission - totals.prizesPaid;
-         const perc = commissionMap[vid] !== undefined ? commissionMap[vid] : 0;
-         const row = `${vid};${perc}%;${totals.ticketCount};${totals.gross.toFixed(2)};${totals.commission.toFixed(2)};${totals.prizesPaid.toFixed(2)};${net.toFixed(2)}`;
-         csvContent += row + "\n";
-         sumPrizes += totals.prizesPaid;
-         sumTickets += totals.ticketCount;
+     csvContent += "ID Vendedor;Comision Trad.;Tickets Trad.;Venta Trad.;Comision Ret. Trad.;Premios Trad.;Neto Trad.;Tickets PALETS;Unidades PALETS;Venta PALETS;Comision PALETS;Premios PALETS;Neto PALETS;Total General a Entregar\n";
+
+     let sumTradTks = 0;
+     let sumTradGross = 0;
+     let sumTradComm = 0;
+     let sumTradPrizes = 0;
+     let sumTradNet = 0;
+     let sumPalTks = 0;
+     let sumPalUnits = 0;
+     let sumPalGross = 0;
+     let sumPalComm = 0;
+     let sumPalPrizes = 0;
+     let sumPalNet = 0;
+     let sumGrandNet = 0;
+
+     combinedVendorRows.forEach((row) => {
+       const perc = commissionMap[row.vendorId] !== undefined ? commissionMap[row.vendorId] : 0;
+       const line = [
+         row.vendorId,
+         `${perc}%`,
+         row.trad.ticketCount,
+         row.trad.gross.toFixed(2),
+         row.trad.commission.toFixed(2),
+         row.trad.prizesPaid.toFixed(2),
+         row.tradNet.toFixed(2),
+         row.palet.validTickets,
+         row.palet.units,
+         row.palet.gross.toFixed(2),
+         row.palet.commission.toFixed(2),
+         row.palet.prizesPaid.toFixed(2),
+         row.palet.net.toFixed(2),
+         row.totalNet.toFixed(2),
+       ].join(';');
+       csvContent += `${line}\n`;
+
+       sumTradTks += row.trad.ticketCount;
+       sumTradGross += row.trad.gross;
+       sumTradComm += row.trad.commission;
+       sumTradPrizes += row.trad.prizesPaid;
+       sumTradNet += row.tradNet;
+       sumPalTks += row.palet.validTickets;
+       sumPalUnits += row.palet.units;
+       sumPalGross += row.palet.gross;
+       sumPalComm += row.palet.commission;
+       sumPalPrizes += row.palet.prizesPaid;
+       sumPalNet += row.palet.net;
+       sumGrandNet += row.totalNet;
      });
-     
-     csvContent += `\nTOTALES;;${sumTickets};${globalGross.toFixed(2)};${globalCommission.toFixed(2)};${sumPrizes.toFixed(2)};${(globalGross - globalCommission - sumPrizes).toFixed(2)}\n`;
-     
+
+     csvContent += `\nTOTALES;;${sumTradTks};${sumTradGross.toFixed(2)};${sumTradComm.toFixed(2)};${sumTradPrizes.toFixed(2)};${sumTradNet.toFixed(2)};${sumPalTks};${sumPalUnits};${sumPalGross.toFixed(2)};${sumPalComm.toFixed(2)};${sumPalPrizes.toFixed(2)};${sumPalNet.toFixed(2)};${sumGrandNet.toFixed(2)}\n`;
+
      const encodedUri = encodeURI(csvContent);
      const link = document.createElement("a");
      link.setAttribute("href", encodedUri);
@@ -389,21 +612,40 @@ export default function AdminReports() {
 
   const handleExportDetailedTicketsCSV = () => {
      let csvContent = "data:text/csv;charset=utf-8,\uFEFF";
-     csvContent += "ID Ticket;Fecha / Hora;Vendedor;Cliente;Monto Total ($);Estado;Sorteos y Jugadas\n";
+     csvContent += "Modalidad;ID Ticket;Fecha / Hora;Vendedor;Cliente;Monto Total ($);Estado;Sorteos y Jugadas\n";
 
-     activeTickets.forEach(t => {
-        const rawVid = t.vendor_id?.toString() || 'desconocido';
-        const vendor = usernameMap[rawVid] || rawVid;
-        const dateStr = new Date(t.created_at).toLocaleString('es-PA');
-        const client = (t.client_name || 'General').replace(/;/g, ',');
-        const total = parseFloat(t.total_amount || '0').toFixed(2);
-        const status = t.status || 'active';
-        const playsSummary = (t.ticket_numbers || [])
+     if (includeTraditionalInBreakdown) {
+       activeTickets.forEach(t => {
+         const rawVid = t.vendor_id?.toString() || 'desconocido';
+         const vendor = usernameMap[rawVid] || rawVid;
+         if (selectedVendor !== 'all' && vendor.toLowerCase() !== selectedVendor.toLowerCase()) return;
+         const dateStr = new Date(t.created_at).toLocaleString('es-PA');
+         const client = (t.client_name || 'General').replace(/;/g, ',');
+         const total = parseFloat(t.total_amount || '0').toFixed(2);
+         const status = t.status || 'active';
+         const playsSummary = (t.ticket_numbers || [])
            .map((tn: any) => `${tn.draw_id}:${tn.number_played}=${tn.amount}v`)
            .join(' | ');
 
-        csvContent += `${t.id};${dateStr};${vendor};${client};${total};${status};"${playsSummary}"\n`;
-     });
+         csvContent += `Tradicional;${t.id};${dateStr};${vendor};${client};${total};${status};"${playsSummary}"\n`;
+       });
+     }
+
+     if (showPaletSection) {
+       activePaletTickets.forEach((pt) => {
+         const vendor = usernameMap[pt.vendor_id] || pt.vendor_id;
+         const dateStr = `${String(pt.date || '').slice(0, 10)} ${formatPanamaTime(pt.created_at, true)} (PA)`;
+         const client = formatPaletClientDisplay(pt.client_name, pt.client_identifier, pt.id, pt.ticket_number).replace(/;/g, ',');
+         const total = Number(pt.total_amount || 0).toFixed(2);
+         const status = pt.status || 'active';
+         const drawLabel = pt.draw_name || pt.draw_id;
+         const playsSummary = (pt.palet_plays || [])
+           .map((pl) => `${drawLabel}:${pl.numbers}x${pl.quantity || pl.amount || 1}`)
+           .join(' | ');
+
+         csvContent += `PALETS ($1.00);#${pt.ticket_number || pt.id};${dateStr};${vendor};${client};${total};${status};"${playsSummary}"\n`;
+       });
+     }
 
      const encodedUri = encodeURI(csvContent);
      const link = document.createElement("a");
@@ -444,10 +686,10 @@ export default function AdminReports() {
            <span style={{ fontSize: '0.85rem', color: '#6c757d' }}>Visualiza las ventas y rendimientos de toda tu red de banqueros.</span>
          </div>
          <div className="rpt-header-actions" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-           <button onClick={handleExportCSV} disabled={loading || Object.keys(vendorTotals).length === 0} style={{ backgroundColor: '#10b981', color: '#fff', padding: '0.6rem 1rem', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.5rem', border: 'none', cursor: 'pointer' }}>
+           <button onClick={handleExportCSV} disabled={loading || combinedVendorRows.length === 0} style={{ backgroundColor: '#10b981', color: '#fff', padding: '0.6rem 1rem', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.5rem', border: 'none', cursor: 'pointer' }}>
              <Download size={16} /> Resumen CSV
            </button>
-           <button onClick={handleExportDetailedTicketsCSV} disabled={loading || activeTickets.length === 0} style={{ backgroundColor: '#0284c7', color: '#fff', padding: '0.6rem 1rem', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.5rem', border: 'none', cursor: 'pointer' }}>
+           <button onClick={handleExportDetailedTicketsCSV} disabled={loading || ((!includeTraditionalInBreakdown || activeTickets.length === 0) && (!showPaletSection || activePaletTickets.length === 0))} style={{ backgroundColor: '#0284c7', color: '#fff', padding: '0.6rem 1rem', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.5rem', border: 'none', cursor: 'pointer' }}>
              <Download size={16} /> Detalle Boletos CSV
            </button>
            <button onClick={fetchGlobalSales} style={{ backgroundColor: '#3399ff', color: '#fff', padding: '0.6rem 1rem', borderRadius: '6px', fontSize: '0.85rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.5rem', border: 'none', cursor: 'pointer' }}>
@@ -487,7 +729,7 @@ export default function AdminReports() {
               style={{ padding: '0.8rem', borderRadius: '6px', border: '1px solid #ced4da', width: '100%', fontSize: '0.95rem', backgroundColor: '#fff', fontWeight: 'bold' }}
             >
                <option value="all">Todos los Cajeros</option>
-               {Object.keys(vendorTotals).map(vid => (
+               {allVendorDropdownIds.map(vid => (
                   <option key={vid} value={vid}>{vid}</option>
                ))}
             </select>
@@ -499,9 +741,10 @@ export default function AdminReports() {
               onChange={(e) => setSelectedModality(e.target.value as any)}
               style={{ padding: '0.8rem', borderRadius: '6px', border: '1px solid #3b82f6', width: '100%', fontSize: '0.95rem', backgroundColor: '#eff6ff', fontWeight: 'bold', color: '#1e40af' }}
             >
-               <option value="all">Todas ($0.20 + $0.25)</option>
+               <option value="all">Todas (Tradicional + PALETS)</option>
                <option value="0.20">Solo Modalidad $0.20</option>
                <option value="0.25">Solo Modalidad $0.25</option>
+               <option value="palets">🎯 Solo PALETS ($1.00)</option>
             </select>
          </div>
          <div style={{ flex: 1, minWidth: '150px' }}>
@@ -575,6 +818,42 @@ export default function AdminReports() {
         </div>
       )}
 
+      {/* PALETS INDEPENDENT BREAKDOWN */}
+      {showPaletSection && (
+        <div style={{ backgroundColor: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '10px', padding: '1.25rem 1.5rem', marginBottom: '1.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <h4 style={{ margin: 0, fontSize: '1rem', color: '#92400e', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              🎯 Módulo PALETS ($1.00 c/u) — Comparativa vs Tradicional
+            </h4>
+            <span style={{ fontSize: '0.78rem', color: '#92400e', backgroundColor: '#fef3c7', padding: '0.2rem 0.65rem', borderRadius: '10px', fontWeight: 800 }}>
+              {activePaletTickets.length} válidos · {paletUnits} u. {cancelledPaletTickets.length > 0 ? `· ${cancelledPaletTickets.length} anulados` : ''}
+            </span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.75rem' }}>
+            <div style={{ backgroundColor: '#fff', padding: '0.85rem 1rem', borderRadius: '8px', border: '1px solid #fde68a' }}>
+              <p style={{ margin: 0, fontSize: '0.72rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Ventas Tradicionales</p>
+              <span style={{ fontSize: '1.25rem', fontWeight: 900, color: '#0369a1' }}>${baseGross.toFixed(2)}</span>
+              <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '0.2rem' }}>Premios: -${basePrizes.toFixed(2)} · Com: -${baseCommission.toFixed(2)}</div>
+            </div>
+            <div style={{ backgroundColor: '#fff', padding: '0.85rem 1rem', borderRadius: '8px', border: '1px solid #fcd34d' }}>
+              <p style={{ margin: 0, fontSize: '0.72rem', color: '#92400e', fontWeight: 700, textTransform: 'uppercase' }}>Ventas PALETS</p>
+              <span style={{ fontSize: '1.25rem', fontWeight: 900, color: '#b45309' }}>${paletGross.toFixed(2)}</span>
+              <div style={{ fontSize: '0.72rem', color: '#78350f', marginTop: '0.2rem' }}>Comisión ({paletCommissionPct}%): -${paletCommission.toFixed(2)}</div>
+            </div>
+            <div style={{ backgroundColor: '#fff', padding: '0.85rem 1rem', borderRadius: '8px', border: '1px solid #fecaca' }}>
+              <p style={{ margin: 0, fontSize: '0.72rem', color: '#dc2626', fontWeight: 700, textTransform: 'uppercase' }}>Premios PALETS Pagados</p>
+              <span style={{ fontSize: '1.25rem', fontWeight: 900, color: '#dc2626' }}>-${paletPrizes.toFixed(2)}</span>
+              <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '0.2rem' }}>Neto PALETS: ${paletNet.toFixed(2)}</div>
+            </div>
+            <div style={{ backgroundColor: '#0f172a', padding: '0.85rem 1rem', borderRadius: '8px', color: '#fff' }}>
+              <p style={{ margin: 0, fontSize: '0.72rem', color: '#94a3b8', fontWeight: 700, textTransform: 'uppercase' }}>Total General Neto</p>
+              <span style={{ fontSize: '1.35rem', fontWeight: 900, color: '#4ade80' }}>${(baseNet + paletNet).toFixed(2)}</span>
+              <div style={{ fontSize: '0.72rem', color: '#cbd5e1', marginTop: '0.2rem' }}>Tradicional + PALETS</div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* TOP LOTTERIES */}
       {sortedLotteries.length > 0 && (
          <div style={{ backgroundColor: '#fff', padding: '1.5rem', borderRadius: '8px', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', marginBottom: '1.5rem' }}>
@@ -582,16 +861,23 @@ export default function AdminReports() {
                <Activity size={20} color="#f59e0b" /> Sorteos con Mayor Actividad
             </h3>
             <div className="rpt-lottery-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
-               {sortedLotteries.slice(0, 5).map((lottery, idx) => (
-                  <div key={lottery.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '1rem', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
+               {sortedLotteries.slice(0, 8).map((lottery, idx) => (
+                  <div key={lottery.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '1rem', backgroundColor: lottery.isPalet ? '#fffbeb' : '#f8fafc', borderRadius: '8px', border: lottery.isPalet ? '1px solid #fcd34d' : '1px solid #cbd5e1' }}>
                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.3rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginBottom: '0.3rem', flexWrap: 'wrap' }}>
                            <span style={{ fontSize: '0.85rem', color: '#475569', fontWeight: 900, backgroundColor: '#e2e8f0', padding: '0.15rem 0.45rem', borderRadius: '4px' }}>#{idx + 1}</span>
-                           <span style={{ fontSize: '1.05rem', color: '#0f172a', fontWeight: 'bold' }}>{lottery.name}</span>
+                           <span style={{ fontSize: '1rem', color: '#0f172a', fontWeight: 'bold' }}>{lottery.name}</span>
+                           {lottery.isPalet && (
+                             <span style={{ fontSize: '0.65rem', fontWeight: 900, backgroundColor: '#fef3c7', color: '#92400e', padding: '0.12rem 0.45rem', borderRadius: '999px' }}>
+                               🎯 PALET
+                             </span>
+                           )}
                         </div>
-                        <div style={{ fontSize: '0.85rem', color: '#64748b', fontWeight: '600' }}>{lottery.viles.toLocaleString()} viles jugados</div>
+                        <div style={{ fontSize: '0.85rem', color: '#64748b', fontWeight: '600' }}>
+                          {lottery.viles.toLocaleString()} {lottery.isPalet ? 'unidades ($1.00)' : 'viles jugados'}
+                        </div>
                      </div>
-                     <span style={{ fontSize: '1.4rem', color: '#15803d', fontWeight: 900 }}>${lottery.usd.toFixed(2)}</span>
+                     <span style={{ fontSize: '1.35rem', color: lottery.isPalet ? '#b45309' : '#15803d', fontWeight: 900 }}>${lottery.usd.toFixed(2)}</span>
                   </div>
                ))}
             </div>
@@ -746,7 +1032,7 @@ export default function AdminReports() {
          <div style={{ padding: '1rem 1.5rem', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#17233D' }}>Desglose por Cajero/Usuario</h3>
             <span style={{ fontSize: '0.85rem', color: '#6c757d', backgroundColor: '#f8fafc', padding: '0.2rem 0.6rem', borderRadius: '12px' }}>
-              {Object.keys(vendorTotals).length} cajero(s) activos en periodo
+              {combinedVendorRows.length} cajero(s) activos en periodo
             </span>
          </div>
          
@@ -755,8 +1041,8 @@ export default function AdminReports() {
             <div style={{ padding: '3rem', textAlign: 'center', color: '#94a3b8' }}>
                Cargando transacciones de cajeros...
             </div>
-         ) : Object.keys(vendorTotals).length > 0 ? (
-            <table style={{ width: '100%', minWidth: '600px', borderCollapse: 'collapse', textAlign: 'left' }}>
+         ) : combinedVendorRows.length > 0 ? (
+            <table style={{ width: '100%', minWidth: '680px', borderCollapse: 'collapse', textAlign: 'left' }}>
                <thead>
                  <tr style={{ backgroundColor: '#f8fafc', color: '#64748b', fontSize: '0.85rem', textTransform: 'uppercase' }}>
                    <th style={{ padding: '1rem 1.5rem', borderBottom: '1px solid #e2e8f0' }}>ID Vendedor</th>
@@ -769,40 +1055,55 @@ export default function AdminReports() {
                  </tr>
                </thead>
                <tbody>
-                  {Object.entries(vendorTotals).sort(([,a],[,b]) => { const netA = a.gross - a.commission - a.prizesPaid; const netB = b.gross - b.commission - b.prizesPaid; return netB - netA; }).map(([vid, totals]) => {
-                     const net = totals.gross - totals.commission - totals.prizesPaid;
+                  {combinedVendorRows.map((row) => {
+                     const vid = row.vendorId;
+                     const totals = row.trad;
+                     const pal = row.palet;
                      const percentage = commissionMap[vid];
                      const isExpanded = expandedVendor === vid;
+                     const hasPalet = pal.validTickets > 0 || pal.gross > 0 || pal.prizesPaid > 0 || pal.cancelledTickets > 0;
+                     const hasTrad = totals.ticketCount > 0 || totals.gross > 0 || totals.prizesPaid > 0;
                      
                      return (
                        <React.Fragment key={vid}>
                          <tr style={{ borderBottom: isExpanded ? 'none' : '1px solid #f1f5f9', cursor: 'pointer', backgroundColor: isExpanded ? '#f8fafc' : 'transparent' }} onClick={() => setExpandedVendor(isExpanded ? null : vid)}>
                            <td style={{ padding: '1rem 1.5rem', fontWeight: 'bold', color: '#334155' }}>
-                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                               <div style={{ width: '28px', height: '28px', backgroundColor: '#e0f2fe', color: '#0284c7', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.8rem' }}>
+                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                               <div style={{ width: '28px', height: '28px', backgroundColor: hasPalet && !hasTrad ? '#fef3c7' : '#e0f2fe', color: hasPalet && !hasTrad ? '#92400e' : '#0284c7', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.8rem' }}>
                                  {vid.charAt(0).toUpperCase()}
                                </div>
-                               {vid}
+                               <span>{vid}</span>
+                               {hasPalet && (
+                                 <span style={{ fontSize: '0.68rem', fontWeight: 800, backgroundColor: '#fef3c7', color: '#92400e', padding: '0.1rem 0.45rem', borderRadius: '999px' }}>
+                                   {hasTrad ? '+PALETS' : 'SOLO PALETS'}
+                                 </span>
+                               )}
                                {isExpanded ? <ChevronUp size={16} color="#64748b" /> : <ChevronDown size={16} color="#64748b" />}
                              </div>
                            </td>
                            <td style={{ padding: '1rem 1.5rem', textAlign: 'right', color: '#64748b' }}>
                              {percentage !== undefined ? `${percentage}%` : 'N/A'}
+                             {hasPalet && <div style={{ fontSize: '0.7rem', color: '#92400e' }}>P: {paletCommissionPct}%</div>}
                            </td>
                            <td style={{ padding: '1rem 1.5rem', textAlign: 'right', color: '#64748b' }}>
-                             {totals.ticketCount}
+                             <div>{row.totalTickets}</div>
+                             {hasPalet && <div style={{ fontSize: '0.7rem', color: '#92400e' }}>T:{totals.ticketCount} · P:{pal.validTickets}</div>}
                            </td>
                            <td style={{ padding: '1rem 1.5rem', textAlign: 'right', color: '#475569' }}>
-                             ${totals.gross.toFixed(2)}
+                             <div>${row.totalGross.toFixed(2)}</div>
+                             {hasPalet && <div style={{ fontSize: '0.7rem', color: '#92400e' }}>T:${totals.gross.toFixed(2)} · P:${pal.gross.toFixed(2)}</div>}
                            </td>
                            <td style={{ padding: '1rem 1.5rem', textAlign: 'right', color: '#f59e0b' }}>
-                             - ${totals.commission.toFixed(2)}
+                             <div>- ${(totals.commission + pal.commission).toFixed(2)}</div>
+                             {hasPalet && <div style={{ fontSize: '0.7rem', color: '#92400e' }}>T:${totals.commission.toFixed(2)} · P:${pal.commission.toFixed(2)}</div>}
                            </td>
                            <td style={{ padding: '1rem 1.5rem', textAlign: 'right', color: '#ef4444', fontWeight: 'bold' }}>
-                             - ${totals.prizesPaid.toFixed(2)}
+                             <div>- ${(totals.prizesPaid + pal.prizesPaid).toFixed(2)}</div>
+                             {hasPalet && <div style={{ fontSize: '0.7rem', color: '#92400e' }}>T:${totals.prizesPaid.toFixed(2)} · P:${pal.prizesPaid.toFixed(2)}</div>}
                            </td>
-                           <td style={{ padding: '1rem 1.5rem', textAlign: 'right', fontWeight: 'bold', color: net >= 0 ? '#10b981' : '#ef4444' }}>
-                             ${net.toFixed(2)}
+                           <td style={{ padding: '1rem 1.5rem', textAlign: 'right', fontWeight: 'bold', color: row.totalNet >= 0 ? '#10b981' : '#ef4444' }}>
+                             <div>${row.totalNet.toFixed(2)}</div>
+                             {hasPalet && <div style={{ fontSize: '0.7rem', color: '#64748b' }}>T:${row.tradNet.toFixed(2)} · P:${pal.net.toFixed(2)}</div>}
                            </td>
                          </tr>
                          
@@ -814,39 +1115,62 @@ export default function AdminReports() {
                                    {/* Desglose de Modalidades */}
                                    <div>
                                       <h4 style={{ margin: '0 0 1rem 0', color: '#334155', fontSize: '0.9rem', borderBottom: '1px solid #f1f5f9', paddingBottom: '0.5rem' }}>Desglose por Modalidad</h4>
-                                      <div style={{ display: 'flex', gap: '1rem' }}>
-                                         <div style={{ flex: 1, backgroundColor: '#f8fafc', padding: '1rem', borderRadius: '6px' }}>
+                                      <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+                                         <div style={{ flex: 1, minWidth: '140px', backgroundColor: '#f8fafc', padding: '1rem', borderRadius: '6px' }}>
                                             <p style={{ margin: 0, fontWeight: 'bold', color: '#64748b', fontSize: '0.8rem' }}>Banca $0.20</p>
                                             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.5rem', fontSize: '0.85rem' }}><span>Venta:</span> <strong>${totals.ventas020.toFixed(2)}</strong></div>
                                             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.3rem', fontSize: '0.85rem' }}><span>Premios:</span> <strong style={{color:'#ef4444'}}>-${totals.premios020.toFixed(2)}</strong></div>
                                             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.3rem', fontSize: '0.85rem', borderTop: '1px dashed #cbd5e1', paddingTop: '0.3rem' }}><span>Neto:</span> <strong>${(totals.ventas020 - totals.premios020 - totals.comisiones020).toFixed(2)}</strong></div>
                                          </div>
-                                         <div style={{ flex: 1, backgroundColor: '#f0f9ff', padding: '1rem', borderRadius: '6px' }}>
+                                         <div style={{ flex: 1, minWidth: '140px', backgroundColor: '#f0f9ff', padding: '1rem', borderRadius: '6px' }}>
                                             <p style={{ margin: 0, fontWeight: 'bold', color: '#0284c7', fontSize: '0.8rem' }}>Banca $0.25</p>
                                             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.5rem', fontSize: '0.85rem' }}><span>Venta:</span> <strong>${totals.ventas025.toFixed(2)}</strong></div>
                                             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.3rem', fontSize: '0.85rem' }}><span>Premios:</span> <strong style={{color:'#ef4444'}}>-${totals.premios025.toFixed(2)}</strong></div>
                                             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.3rem', fontSize: '0.85rem', borderTop: '1px dashed #cbd5e1', paddingTop: '0.3rem' }}><span>Neto:</span> <strong>${(totals.ventas025 - totals.premios025 - totals.comisiones025).toFixed(2)}</strong></div>
                                          </div>
+                                         {hasPalet && (
+                                           <div style={{ flex: 1, minWidth: '140px', backgroundColor: '#fffbeb', padding: '1rem', borderRadius: '6px', border: '1px solid #fde68a' }}>
+                                              <p style={{ margin: 0, fontWeight: 'bold', color: '#92400e', fontSize: '0.8rem' }}>🎯 PALETS ($1.00)</p>
+                                              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.5rem', fontSize: '0.85rem' }}><span>Venta ({pal.units} u.):</span> <strong>${pal.gross.toFixed(2)}</strong></div>
+                                              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.3rem', fontSize: '0.85rem' }}><span>Comisión:</span> <strong style={{color:'#d97706'}}>-${pal.commission.toFixed(2)}</strong></div>
+                                              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.3rem', fontSize: '0.85rem' }}><span>Premios:</span> <strong style={{color:'#ef4444'}}>-${pal.prizesPaid.toFixed(2)}</strong></div>
+                                              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.3rem', fontSize: '0.85rem', borderTop: '1px dashed #f59e0b', paddingTop: '0.3rem' }}><span>Neto PALETS:</span> <strong>${pal.net.toFixed(2)}</strong></div>
+                                           </div>
+                                         )}
                                       </div>
                                    </div>
                                    
                                    {/* Sorteos más vendidos de este cajero */}
                                    <div>
                                       <h4 style={{ margin: '0 0 1rem 0', color: '#334155', fontSize: '0.9rem', borderBottom: '1px solid #f1f5f9', paddingBottom: '0.5rem' }}>Sorteos Vendidos</h4>
-                                      <div style={{ maxHeight: '140px', overflowY: 'auto' }}>
-                                        {Object.entries(totals.lotterySalesViles).length > 0 ? (
+                                      <div style={{ maxHeight: '160px', overflowY: 'auto' }}>
+                                        {(Object.entries(totals.lotterySalesViles).length > 0 || Object.entries(pal.drawUnits).length > 0) ? (
                                            <table style={{ width: '100%', fontSize: '0.85rem' }}>
                                               <tbody>
                                                  {Object.entries(totals.lotterySalesViles)
                                                     .sort(([, aViles], [, bViles]) => (bViles as number) - (aViles as number))
                                                     .map(([drawId, viles]) => {
-                                                       const lotteryConfig = LOTTERY_SCHEDULE.find(l => l.id === drawId);
+                                                       const lotteryConfig = store.lotteriesMaster.find(l => l.id === drawId) || LOTTERY_SCHEDULE.find(l => l.id === drawId);
                                                        const name = lotteryConfig ? `${lotteryConfig.name} ${lotteryConfig.hour > 12 ? lotteryConfig.hour - 12 : (lotteryConfig.hour === 0 ? 12 : lotteryConfig.hour)}:${lotteryConfig.minute.toString().padStart(2, '0')} ${lotteryConfig.hour >= 12 ? 'PM' : 'AM'}` : drawId;
                                                        const usd = totals.lotterySalesUSD[drawId] || 0;
                                                        return (
-                                                          <tr key={drawId}>
+                                                          <tr key={`trad-${drawId}`}>
                                                              <td style={{ padding: '0.3rem 0', color: '#475569' }}>{name}</td>
                                                              <td style={{ padding: '0.3rem 0', textAlign: 'right', fontWeight: 'bold' }}>{viles as number} viles (${usd.toFixed(2)})</td>
+                                                          </tr>
+                                                       );
+                                                    })
+                                                 }
+                                                 {Object.entries(pal.drawUnits)
+                                                    .sort(([, aUnits], [, bUnits]) => bUnits - aUnits)
+                                                    .map(([drawId, units]) => {
+                                                       const lotteryConfig = store.lotteriesMaster.find(l => l.id === drawId) || LOTTERY_SCHEDULE.find(l => l.id === drawId);
+                                                       const name = lotteryConfig ? buildRealDrawTabName(lotteryConfig) : drawId;
+                                                       const usd = pal.drawUsd[drawId] || 0;
+                                                       return (
+                                                          <tr key={`palet-${drawId}`}>
+                                                             <td style={{ padding: '0.3rem 0', color: '#92400e', fontWeight: 600 }}>🎯 {name} (PALET)</td>
+                                                             <td style={{ padding: '0.3rem 0', textAlign: 'right', fontWeight: 'bold', color: '#b45309' }}>{units} u. (${usd.toFixed(2)})</td>
                                                           </tr>
                                                        );
                                                     })

@@ -16,6 +16,7 @@ const AdminTickets = lazy(() => import('./pages/admin/TicketsManager'));
 const AdminManualSale = lazy(() => import('./pages/admin/ManualSale'));
 const AdminPartnerReports = lazy(() => import('./pages/admin/PartnerReports'));
 const AdminTemplates = lazy(() => import('./pages/admin/SocialTemplateGenerator'));
+const AdminPalets = lazy(() => import('./pages/admin/PaletsModule'));
 const AdminLayout = lazy(() => import('./components/admin/AdminLayout'));
 const ForecastsView = lazy(() => import('./components/shared/ForecastsView'));
 
@@ -38,7 +39,7 @@ const ProtectedRoute = lazy(() => import('./components/auth/ProtectedRoute'));
 
 function Loader() {
   return (
-    <div className="flex justify-center items-center" style={{ height: '100vh', backgroundColor: '#f0f2f5', color: '#16a34a' }}>
+    <div className="flex justify-center items-center" style={{ height: '100dvh', backgroundColor: '#f0f2f5', color: '#16a34a' }}>
       <div style={{ padding: '20px', borderRadius: '10px', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
           <div style={{ width: '40px', height: '40px', border: '4px solid #16a34a', borderTopColor: 'transparent', borderRadius: '50%', animation: 'spin 1s linear infinite' }} />
           <h3 style={{ marginTop: '15px' }}>PUNTO DE VENTA</h3>
@@ -88,6 +89,23 @@ function App() {
     window.addEventListener('focus', handleResync);
     window.addEventListener('online', handleResync);
 
+    // Mantener campos enfocados visibles cuando aparece el teclado virtual en Android
+    const handleFocusIn = (e: FocusEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        setTimeout(() => {
+          try {
+            target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          } catch {
+            // noop
+          }
+        }, 280);
+      }
+    };
+    window.addEventListener('focusin', handleFocusIn);
+
     // Respaldo pasivo holgado cada 5 minutos (en lugar de cada 15 segundos)
     const interval = setInterval(handleResync, 300000);
 
@@ -95,6 +113,7 @@ function App() {
       supabase.removeChannel(channel);
       window.removeEventListener('focus', handleResync);
       window.removeEventListener('online', handleResync);
+      window.removeEventListener('focusin', handleFocusIn);
       clearInterval(interval);
     };
   }, []);
@@ -127,6 +146,7 @@ function App() {
                   <Route path="reports" element={<AdminReports />} />
                   <Route path="manual-sale" element={<AdminManualSale />} />
                   <Route path="partner" element={<AdminPartnerReports />} />
+                  <Route path="palets" element={<AdminPalets />} />
                   <Route path="settings" element={<AdminSettings />} />
                 </Route>
               </Route>

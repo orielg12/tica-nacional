@@ -115,9 +115,12 @@ export default function LinkPrinter() {
   };
 
   return (
-    <div className="flex-1 bg-slate-900 p-6 overflow-y-auto w-full max-w-full text-white">
-      <div className="mb-8">
-        <h1 className="text-3xl font-black tracking-wider text-transparent bg-clip-text bg-gradient-to-r from-teal-400 to-emerald-300 drop-shadow-sm mb-2">
+    <div
+      className="flex-1 min-h-full bg-slate-900 p-4 sm:p-6 overflow-y-auto w-full max-w-full text-white"
+      style={{ paddingBottom: 'calc(4rem + var(--app-safe-bottom, 0px))' }}
+    >
+      <div className="mb-6 sm:mb-8">
+        <h1 className="text-2xl sm:text-3xl font-black tracking-wider text-transparent bg-clip-text bg-gradient-to-r from-teal-400 to-emerald-300 drop-shadow-sm mb-2">
           CONFIGURAR IMPRESORA (APK)
         </h1>
         <p className="text-gray-400">Escanea y fija la impresora térmica correcta para que GO se comunique en vivo.</p>

@@ -46,7 +46,13 @@ export default function Login() {
   };
 
   return (
-    <div className="flex flex-col h-[100dvh] w-full bg-slate-900 justify-center items-center text-white pb-10">
+    <div
+      className="flex flex-col min-h-[100dvh] h-full w-full bg-slate-900 justify-center items-center text-white overflow-y-auto px-4"
+      style={{
+        paddingTop: 'calc(1.5rem + var(--app-safe-top, 0px))',
+        paddingBottom: 'calc(2.5rem + var(--app-safe-bottom, 0px))',
+      }}
+    >
       
       <div className="mb-10 text-center flex flex-col items-center">
          <div className="w-20 h-20 bg-teal-500 rounded-full flex items-center justify-center mb-4 shadow-[0_0_20px_rgba(20,184,166,0.5)]">

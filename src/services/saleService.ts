@@ -87,9 +87,8 @@ export async function processSale(
     const state = useStore.getState();
     const saleMode = state.saleMode || 0.20;
 
-    // 4. Separate cart items into normal plays and palet plays
+    // 4. Process traditional & La Granjita plays (PALETS has its own independent flow)
     const normalItems = cart.filter(i => !i.isPalet);
-    const paletItems = cart.filter(i => i.isPalet);
 
     const tnInserts: any[] = [];
     
@@ -154,40 +153,6 @@ export async function processSale(
 
       if (tnError) throw tnError;
       insertedTNs = data || [];
-    }
-
-    // 5b. Insert Palet plays (if any)
-    for (const pItem of paletItems) {
-      const lotteries = pItem.lotteries || [];
-      const numParts = pItem.number.split('-');
-      const n1 = pItem.num1 || numParts[0] || '00';
-      const n2 = pItem.num2 || numParts[1] || '00';
-
-      for (const lottery of lotteries) {
-        const { data: pTicket, error: pTicketErr } = await supabase
-          .from('palet_tickets')
-          .insert({
-            vendor_id: vendorId || 'anon-vendor-000',
-            client_name: clientName || null,
-            draw_id: lottery.id,
-            date: targetDateStr,
-            created_at: createdAtISO,
-            status: 'active',
-            total_amount: pItem.amount
-          })
-          .select('id')
-          .single();
-
-        if (!pTicketErr && pTicket) {
-          await supabase.from('palet_plays').insert({
-            ticket_id: pTicket.id,
-            numbers: `${n1}-${n2}`,
-            num1: n1,
-            num2: n2,
-            amount: pItem.amount
-          });
-        }
-      }
     }
 
     // 6. Batch Insert Covers (if any)

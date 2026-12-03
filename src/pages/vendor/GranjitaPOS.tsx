@@ -335,7 +335,7 @@ export default function GranjitaPOS() {
     <div className={`flex w-full h-full ${bgBase} overflow-hidden ${textPrimary} ${isDesktop ? 'flex-row' : 'flex-col'}`}>
 
       {/* ─── COLUMNA PRINCIPAL ─── */}
-      <div className="flex flex-col flex-1 h-full overflow-hidden no-scrollbar">
+      <div className="flex flex-col flex-1 min-h-0 h-full overflow-y-auto no-scrollbar">
 
         {/* HEADER: SORTEOS + FECHA */}
         <div className={`flex-none ${bgPanel} px-3 py-2 border-b ${borderPanel} z-10 shadow-md`}>
@@ -644,8 +644,8 @@ export default function GranjitaPOS() {
 
       {/* ─── MODAL DE CONFIRMACIÓN DE VENTA ─── */}
       {showCheckoutModal && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[100] flex items-center justify-center p-4 animate-fade-in">
-          <div className={`${tc('bg-gray-800 border-gray-700 text-white', 'bg-white border-[#e5e7eb] text-[#1f2937]')} border rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden flex flex-col`} style={{ maxHeight: '90vh' }}>
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[100] flex items-center justify-center modal-safe-container animate-fade-in">
+          <div className={`${tc('bg-gray-800 border-gray-700 text-white', 'bg-white border-[#e5e7eb] text-[#1f2937]')} border rounded-2xl w-full max-w-sm modal-safe-panel shadow-2xl overflow-hidden flex flex-col`}>
 
             <div className={`p-4 ${tc('bg-gray-900 border-gray-700', 'bg-[#f9fafb] border-[#e5e7eb]')} border-b flex justify-between items-center`}>
               <h3 className={`text-lg font-bold ${tc('text-white', 'text-[#1f2937]')} flex items-center gap-2`}>
@@ -728,8 +728,8 @@ export default function GranjitaPOS() {
 
       {/* ─── MODAL TICKET IMPRESO FINALIZADO ─── */}
       {printedTicket && (
-        <div className="fixed inset-0 bg-black/90 z-[110] flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-white text-black w-full max-w-sm rounded-xl flex flex-col shadow-2xl overflow-hidden animate-slide-up max-h-[85vh]">
+        <div className="fixed inset-0 bg-black/90 z-[110] flex items-center justify-center modal-safe-container backdrop-blur-sm">
+          <div className="bg-white text-black w-full max-w-sm rounded-xl flex flex-col shadow-2xl overflow-hidden animate-slide-up modal-safe-panel">
             <div className="p-3 bg-gray-100 border-b flex justify-between items-center">
               <span className="font-bold text-green-600 text-sm flex items-center gap-1">Venta Exitosa ✅</span>
             </div>

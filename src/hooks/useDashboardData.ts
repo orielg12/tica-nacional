@@ -1,8 +1,10 @@
-import { getLocalISODate, getStartOfDayUTC } from '../utils/dateUtils';
+import { getLocalISODate, getStartOfDayUTC, getPanamaLocalISODate } from '../utils/dateUtils';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { supabase } from '../utils/supabase';
 import { useStore } from '../store/useStore';
 import { isGranjitaLottery } from '../utils/lotteryRules';
+import { fetchPaletPayoutsScoped, fetchPaletSettings, fetchPaletTickets } from '../services/paletService';
+import { DEFAULT_PALET_SETTINGS, type PaletTicketRecord } from '../utils/paletRules';
 
 export interface WeeklySales {
   day: string;
@@ -37,6 +39,16 @@ export interface WeeklyModality {
   net025: number;
 }
 
+export interface PaletDashboardStats {
+  ventas: number;
+  premios: number;
+  comisiones: number;
+  neto: number;
+  tickets: number;
+  units: number;
+  payoutRatio: number;
+}
+
 interface DashboardMetrics {
   ventasBrutas: number;
   comisiones: number;
@@ -52,6 +64,7 @@ interface DashboardMetrics {
   weeklyModality: WeeklyModality[];
   granjita: GranjitaMetrics;
   traditional: GranjitaMetrics;
+  palets: PaletDashboardStats;
 }
 
 const emptyModalityStats: ModalityStats = {
@@ -69,6 +82,16 @@ const emptyGranjitaMetrics: GranjitaMetrics = {
   comisiones: 0,
   neto: 0,
   tickets: 0,
+  payoutRatio: 0
+};
+
+const emptyPaletStats: PaletDashboardStats = {
+  ventas: 0,
+  premios: 0,
+  comisiones: 0,
+  neto: 0,
+  tickets: 0,
+  units: 0,
   payoutRatio: 0
 };
 
@@ -90,7 +113,8 @@ export function useDashboardData(
     modality025: emptyModalityStats,
     weeklyModality: [],
     granjita: emptyGranjitaMetrics,
-    traditional: emptyGranjitaMetrics
+    traditional: emptyGranjitaMetrics,
+    palets: emptyPaletStats
   });
   const [loading, setLoading] = useState(true);
 
@@ -451,28 +475,71 @@ export function useDashboardData(
 
       // 3. Dinero Cubierto y Premios (hoy)
       const dineroCubierto = monthMap[todayStr]?.covers || 0;
-      const premiosPagados = monthMap[todayStr]?.payouts || 0;
+      const tradPremiosPagados = monthMap[todayStr]?.payouts || 0;
       const reembolsoRespaldo = monthMap[todayStr]?.reimb || 0;
 
-      // CALCULATE NET PROFIT
-      const gananciaNeta = ventasBrutas - comisiones - dineroCubierto - premiosPagados + reembolsoRespaldo;
+      // 4. PALETS independientes de hoy (Panamá) - solo se suman al total general cuando granjitaFilter === 'all'
+      const panamaDayStr = selectedDateStr || getPanamaLocalISODate();
+      let paletStats: PaletDashboardStats = { ...emptyPaletStats };
+      if (currentUser && currentUser.username && currentUser.password) {
+        const [paletRows, pCfg, paletPayRows] = await Promise.all([
+          fetchPaletTickets({ startDate: panamaDayStr, endDate: panamaDayStr }).catch(() => [] as PaletTicketRecord[]),
+          fetchPaletSettings().catch(() => DEFAULT_PALET_SETTINGS),
+          fetchPaletPayoutsScoped({ startDate: panamaDayStr, endDate: panamaDayStr, dateMode: 'paid_date' }).catch(() => []),
+        ]);
+
+        let pSales = 0;
+        let pTks = 0;
+        let pUnits = 0;
+        paletRows.forEach((pt) => {
+          if (pt.status === 'cancelled' || pt.is_simulation) return;
+          pTks += 1;
+          const units = (pt.palet_plays || []).reduce(
+            (s, pl) => s + Math.max(1, Math.floor(Number(pl.quantity) || Number(pl.amount) || 1)),
+            0
+          );
+          pUnits += units;
+          pSales += units * 1.00;
+        });
+
+        const pComms = pSales * ((pCfg.vendorCommissionPct ?? 0) / 100);
+        const pPremios = paletPayRows.reduce((s, po) => s + (Number(po.amount) || 0), 0);
+        const pNeto = pSales - pComms - pPremios;
+        paletStats = {
+          ventas: pSales,
+          premios: pPremios,
+          comisiones: pComms,
+          neto: pNeto,
+          tickets: pTks,
+          units: pUnits,
+          payoutRatio: pSales > 0 ? (pPremios / pSales) * 100 : 0,
+        };
+      }
+
+      const includePaletsInGeneral = granjitaFilter === 'all';
+      const totalVentasBrutas = ventasBrutas + (includePaletsInGeneral ? paletStats.ventas : 0);
+      const totalComisiones = comisiones + (includePaletsInGeneral ? paletStats.comisiones : 0);
+      const premiosPagados = tradPremiosPagados + (includePaletsInGeneral ? paletStats.premios : 0);
+      const totalTicketsVendidos = ticketsVendidos + (includePaletsInGeneral ? paletStats.tickets : 0);
+      const gananciaNeta = totalVentasBrutas - totalComisiones - dineroCubierto - premiosPagados + reembolsoRespaldo;
 
       if (ticketsData) {
          setMetrics({ 
-           ventasBrutas, 
-           comisiones, 
+           ventasBrutas: totalVentasBrutas, 
+           comisiones: totalComisiones, 
            dineroCubierto, 
            premiosPagados, 
            reembolsoRespaldo, 
            gananciaNeta, 
-           ticketsVendidos, 
+           ticketsVendidos: totalTicketsVendidos, 
            weeklySales, 
            monthlySales,
            modality020,
            modality025,
            weeklyModality,
            granjita: granjitaMetrics,
-           traditional: traditionalMetrics
+           traditional: traditionalMetrics,
+           palets: paletStats
          });
       }
     } catch (error) {

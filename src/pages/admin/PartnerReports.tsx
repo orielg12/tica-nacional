@@ -1,10 +1,17 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useStore } from '../../store/useStore';
 import { supabase } from '../../utils/supabase';
-import { getStartOfDayUTC, getEndOfDayUTC, getLocalISODate } from '../../utils/dateUtils';
+import { getStartOfDayUTC, getEndOfDayUTC, getPanamaLocalISODate } from '../../utils/dateUtils';
 import { Handshake, Download, FileSpreadsheet, TrendingUp, TrendingDown, DollarSign, PieChart, BarChart3, RefreshCw, ShieldCheck, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
+import {
+  fetchPaletPayoutsScoped,
+  fetchPaletSettings,
+  fetchPaletTickets,
+  type PaletPayoutRecord,
+} from '../../services/paletService';
+import type { PaletTicketRecord } from '../../utils/paletRules';
 
 // ── Tipos ──
 interface MonthRow {
@@ -114,12 +121,14 @@ export default function PartnerReports() {
   const reinvestPct = partnerReinvestPct ?? 0;
   const ownerPct = Math.max(0, 100 - partnerPct - reinvestPct);
 
-  // Fechas: default desde 1 de junio hasta hoy
+  // Fechas: default desde 1 de junio hasta hoy (Panamá)
   const [startDate, setStartDate] = useState('2026-06-01');
-  const [endDate, setEndDate] = useState(getLocalISODate());
+  const [endDate, setEndDate] = useState(getPanamaLocalISODate());
   const [loading, setLoading] = useState(false);
   const [monthRows, setMonthRows] = useState<MonthRow[]>([]);
   const [totals, setTotals] = useState({ gross: 0, commissions: 0, prizes: 0, netBank: 0, operatorCut: 0, partnerCut: 0, reinvestCut: 0, ownerCut: 0, tickets: 0 });
+  const [tradTotals, setTradTotals] = useState({ gross: 0, commissions: 0, prizes: 0, netBank: 0, tickets: 0 });
+  const [paletTotals, setPaletTotals] = useState({ gross: 0, commissions: 0, prizes: 0, netBank: 0, tickets: 0, commPct: 0 });
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -190,7 +199,7 @@ export default function PartnerReports() {
         monthMap[monthKey].commissions += amount * (commPct / 100);
       });
 
-      // Premios por mes
+      // Premios por mes (Tradicional)
       allPayouts.forEach(p => {
         if (p.paid_by === 'EXTERNAL_BANK_REIMBURSEMENT') return;
         const ticket = activeTickets.find(t => t.id === p.ticket_id);
@@ -199,6 +208,69 @@ export default function PartnerReports() {
         const monthKey = `${created.getFullYear()}-${String(created.getMonth() + 1).padStart(2, '0')}`;
         if (!monthMap[monthKey]) monthMap[monthKey] = { gross: 0, commissions: 0, prizes: 0, tickets: 0 };
         monthMap[monthKey].prizes += parseFloat(p.amount) || 0;
+      });
+
+      const tradSummary = Object.values(monthMap).reduce(
+        (acc, m) => ({
+          gross: acc.gross + m.gross,
+          commissions: acc.commissions + m.commissions,
+          prizes: acc.prizes + m.prizes,
+          tickets: acc.tickets + m.tickets,
+        }),
+        { gross: 0, commissions: 0, prizes: 0, tickets: 0 }
+      );
+      setTradTotals({
+        ...tradSummary,
+        netBank: tradSummary.gross - tradSummary.commissions - tradSummary.prizes,
+      });
+
+      // PALETS independientes del rango (no duplican tickets tradicionales)
+      const [paletRows, paletCfg, paletPayRows] = await Promise.all([
+        fetchPaletTickets({ startDate, endDate }).catch(() => [] as PaletTicketRecord[]),
+        fetchPaletSettings().catch(() => ({ vendorCommissionPct: 0 })),
+        fetchPaletPayoutsScoped({ startDate, endDate, dateMode: 'paid_date' }).catch(() => [] as PaletPayoutRecord[]),
+      ]);
+
+      const paletCommPct = paletCfg.vendorCommissionPct ?? 0;
+      let pGrossSum = 0;
+      let pCommSum = 0;
+      let pPrizesSum = 0;
+      let pTicketsSum = 0;
+
+      paletRows.forEach((pt) => {
+        if (pt.status === 'cancelled' || pt.is_simulation) return;
+        const amt = Number(pt.total_amount) || 0;
+        const comm = amt * (paletCommPct / 100);
+        const monthKey = String(pt.date || '').slice(0, 7);
+        if (monthKey.length === 7) {
+          if (!monthMap[monthKey]) monthMap[monthKey] = { gross: 0, commissions: 0, prizes: 0, tickets: 0 };
+          monthMap[monthKey].gross += amt;
+          monthMap[monthKey].commissions += comm;
+          monthMap[monthKey].tickets += 1;
+        }
+        pGrossSum += amt;
+        pCommSum += comm;
+        pTicketsSum += 1;
+      });
+
+      paletPayRows.forEach((po) => {
+        const amt = Number(po.amount) || 0;
+        const paidDateStr = po.paid_date || getPanamaLocalISODate(new Date(po.created_at));
+        const monthKey = paidDateStr.slice(0, 7);
+        if (monthKey.length === 7) {
+          if (!monthMap[monthKey]) monthMap[monthKey] = { gross: 0, commissions: 0, prizes: 0, tickets: 0 };
+          monthMap[monthKey].prizes += amt;
+        }
+        pPrizesSum += amt;
+      });
+
+      setPaletTotals({
+        gross: pGrossSum,
+        commissions: pCommSum,
+        prizes: pPrizesSum,
+        netBank: pGrossSum - pCommSum - pPrizesSum,
+        tickets: pTicketsSum,
+        commPct: paletCommPct,
       });
 
       // Construir rows
@@ -720,6 +792,46 @@ export default function PartnerReports() {
             {reinvestPct > 0 && (
               <StatCard label={`Reinversión Banca`} value={`$${totals.reinvestCut.toFixed(2)}`} icon={<TrendingUp size={18} color={COLORS.reinv} />} color={COLORS.reinv} sub={`${reinvestPct}% para crecer`} />
             )}
+          </div>
+
+          {/* ── Separación Tradicional vs PALETS ── */}
+          <div style={{ backgroundColor: '#fff', borderRadius: '10px', padding: '1rem 1.25rem', marginBottom: '1.5rem', border: '1px solid #fde68a', boxShadow: '0 1px 3px rgba(0,0,0,0.03)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <h4 style={{ margin: 0, fontSize: '0.95rem', color: '#92400e', fontWeight: 800 }}>
+                🎯 Desglose por Modalidad: Tradicional vs PALETS ($1.00 c/u)
+              </h4>
+              <span style={{ fontSize: '0.72rem', color: '#78350f', fontWeight: 700 }}>
+                Total General = Tradicional + PALETS (sin duplicación)
+              </span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem' }}>
+              <div style={{ backgroundColor: '#f8fafc', padding: '0.8rem', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', marginBottom: '0.35rem' }}>Tradicional ({tradTotals.tickets} tks)</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem' }}><span>Ventas:</span><strong>${tradTotals.gross.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', color: '#64748b' }}><span>Comisiones:</span><strong>-${tradTotals.commissions.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', color: COLORS.premios }}><span>Premios:</span><strong>-${tradTotals.prizes.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', borderTop: '1px dashed #cbd5e1', marginTop: '0.3rem', paddingTop: '0.3rem', fontWeight: 800 }}>
+                  <span>Neto Tradicional:</span><span>${tradTotals.netBank.toFixed(2)}</span>
+                </div>
+              </div>
+              <div style={{ backgroundColor: '#fffbeb', padding: '0.8rem', borderRadius: '8px', border: '1px solid #fcd34d' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#92400e', textTransform: 'uppercase', marginBottom: '0.35rem' }}>PALETS ({paletTotals.tickets} tks)</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem' }}><span>Ventas PALETS:</span><strong>${paletTotals.gross.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', color: '#78350f' }}><span>Comisión ({paletTotals.commPct}%):</span><strong>-${paletTotals.commissions.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', color: COLORS.premios }}><span>Premios PALETS:</span><strong>-${paletTotals.prizes.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', borderTop: '1px dashed #f59e0b', marginTop: '0.3rem', paddingTop: '0.3rem', fontWeight: 800, color: paletTotals.netBank >= 0 ? '#15803d' : '#dc2626' }}>
+                  <span>Neto PALETS:</span><span>${paletTotals.netBank.toFixed(2)}</span>
+                </div>
+              </div>
+              <div style={{ backgroundColor: '#0f172a', color: '#fff', padding: '0.8rem', borderRadius: '8px', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#94a3b8', textTransform: 'uppercase', marginBottom: '0.35rem' }}>Total General ({totals.tickets} tks)</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem' }}><span>Venta Total:</span><strong>${totals.gross.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#fca5a5' }}><span>Premios Totales:</span><strong>-${totals.prizes.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.95rem', borderTop: '1px solid #334155', marginTop: '0.35rem', paddingTop: '0.35rem', fontWeight: 900, color: '#4ade80' }}>
+                  <span>Neto Banca:</span><span>${totals.netBank.toFixed(2)}</span>
+                </div>
+              </div>
+            </div>
           </div>
 
           {/* ── Gráficos ── */}

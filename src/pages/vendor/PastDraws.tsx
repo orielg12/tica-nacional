@@ -104,8 +104,11 @@ export default function PastDraws() {
   };
 
   return (
-    <div className="flex flex-col h-full w-full overflow-hidden" style={{ padding: 'var(--spacing-md)' }}>
-      <header className="flex justify-between items-center mb-4 pl-12 md:pl-0">
+    <div
+      className="flex flex-col h-full min-h-0 w-full overflow-hidden"
+      style={{ padding: 'var(--spacing-md)', paddingBottom: 'calc(var(--spacing-md) + var(--app-safe-bottom, 0px))' }}
+    >
+      <header className="flex flex-wrap justify-between items-center gap-2 mb-4">
          <div>
             <h2 className="text-teal-400 font-bold text-xl">Consulta de Sorteos</h2>
             <span className="text-gray-400 text-xs">Números ganadores por día</span>

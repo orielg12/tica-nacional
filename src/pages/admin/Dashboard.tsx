@@ -469,6 +469,63 @@ export default function Dashboard() {
         <MetricCard title="REEMBOLSOS BANCA" value={`$${metrics.reembolsoRespaldo.toFixed(2)}`} icon={<ShieldAlert size={18}/>} color="#10b981" />
       </div>
 
+      {/* BLOQUE INDEPENDIENTE PALETS EN DASHBOARD GENERAL (solo en vista Todas) */}
+      {granjitaFilter === 'all' && (() => {
+        const pal = metrics.palets || { ventas: 0, premios: 0, comisiones: 0, neto: 0, tickets: 0, units: 0, payoutRatio: 0 };
+        const tradPlusGranVentas = (metrics.traditional?.ventas || 0) + (metrics.granjita?.ventas || 0);
+        const tradPlusGranPremios = (metrics.traditional?.premios || 0) + (metrics.granjita?.premios || 0);
+        const tradPlusGranComms = (metrics.traditional?.comisiones || 0) + (metrics.granjita?.comisiones || 0);
+
+        return (
+          <div style={{ backgroundColor: '#fff', borderRadius: '12px', padding: '1.15rem 1.5rem', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', marginBottom: '1.5rem', border: '1px solid #fde68a' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.85rem', borderBottom: '1px solid #fef3c7', paddingBottom: '0.65rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                <span style={{ fontSize: '1.25rem' }}>🎯</span>
+                <div>
+                  <h4 style={{ margin: 0, fontSize: '1.05rem', color: '#92400e', fontWeight: 800 }}>
+                    Desglose PALETS ($1.00 / comb.) vs Modalidades Tradicionales
+                  </h4>
+                  <span style={{ fontSize: '0.75rem', color: '#78350f' }}>
+                    Los indicadores superiores incluyen el Total General (Tradicional + PALETS sin duplicar)
+                  </span>
+                </div>
+              </div>
+              <span style={{ fontSize: '0.75rem', fontWeight: 800, backgroundColor: '#fef3c7', color: '#92400e', padding: '0.2rem 0.65rem', borderRadius: '999px' }}>
+                {pal.tickets} tickets PALETS · {pal.units} u.
+              </span>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.9rem' }}>
+              <div style={{ backgroundColor: '#f8fafc', borderRadius: '10px', padding: '0.9rem', border: '1px solid #e2e8f0' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', marginBottom: '0.45rem' }}>Tradicional ($0.20/$0.25/Granjita)</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem' }}><span>Ventas:</span><strong>${tradPlusGranVentas.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#d97706' }}><span>Comisiones:</span><strong>-${tradPlusGranComms.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#dc2626' }}><span>Premios:</span><strong>-${tradPlusGranPremios.toFixed(2)}</strong></div>
+              </div>
+
+              <div style={{ backgroundColor: '#fffbeb', borderRadius: '10px', padding: '0.9rem', border: '1px solid #fcd34d' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#92400e', textTransform: 'uppercase', marginBottom: '0.45rem' }}>Módulo PALETS ($1.00 c/u)</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem' }}><span>Ventas PALETS:</span><strong style={{ color: '#0f766e' }}>${pal.ventas.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#d97706' }}><span>Comisiones PALETS:</span><strong>-${pal.comisiones.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#dc2626' }}><span>Premios PALETS:</span><strong>-${pal.premios.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.86rem', borderTop: '1px dashed #f59e0b', marginTop: '0.35rem', paddingTop: '0.35rem', fontWeight: 900, color: pal.neto >= 0 ? '#15803d' : '#dc2626' }}>
+                  <span>Neto PALETS:</span><span>${pal.neto.toFixed(2)}</span>
+                </div>
+              </div>
+
+              <div style={{ backgroundColor: '#0f172a', color: '#fff', borderRadius: '10px', padding: '0.9rem', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#94a3b8', textTransform: 'uppercase', marginBottom: '0.35rem' }}>Total General del Día</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem' }}><span>Venta Bruta Total:</span><strong>${metrics.ventasBrutas.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#fca5a5' }}><span>Premios Totales:</span><strong>-${metrics.premiosPagados.toFixed(2)}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1rem', borderTop: '1px solid #334155', marginTop: '0.4rem', paddingTop: '0.4rem', fontWeight: 900, color: '#4ade80' }}>
+                  <span>Ganancia Neta:</span><span>${metrics.gananciaNeta.toFixed(2)}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* COMPARATIVA DIARIA: LOTERÍA TRADICIONAL vs LA GRANJITA — solo visible al seleccionar la opción Solo La Granjita */}
       {granjitaFilter === 'only_granjita' && (() => {
         const trad = metrics.traditional || { ventas: 0, premios: 0, comisiones: 0, neto: 0, tickets: 0, payoutRatio: 0 };

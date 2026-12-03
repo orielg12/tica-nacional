@@ -1,17 +1,25 @@
-import { getPanamaLocalISODate, getStartOfPanamaDayUTC, getEndOfPanamaDayUTC } from '../../utils/dateUtils';
+import { getPanamaLocalISODate, getStartOfPanamaDayUTC, getEndOfPanamaDayUTC, formatPanamaTime } from '../../utils/dateUtils';
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../utils/supabase';
 import { Printer, XCircle, RefreshCw } from 'lucide-react';
 import { useStore } from '../../store/useStore';
 import TicketDetailsModal from '../../components/TicketDetailsModal';
+import PaletTicketDetailsModal from '../../components/PaletTicketDetailsModal';
 import { Capacitor } from '@capacitor/core';
 import { BluetoothSerial } from '@e-is/capacitor-bluetooth-serial';
+import { DEFAULT_PALET_SETTINGS, formatPaletClientDisplay, type PaletSettings, type PaletTicketRecord } from '../../utils/paletRules';
+import { cancelPaletSaleOperator, fetchPaletSettings, fetchPaletTickets, incrementPaletReprint } from '../../services/paletService';
+import { buildPaletTicketPrintText, printPaletText } from '../../utils/paletTicketPrint';
 
 export default function Tickets() {
   const store = useStore();
   const [tickets, setTickets] = useState<any[]>([]);
+  const [paletTickets, setPaletTickets] = useState<PaletTicketRecord[]>([]);
+  const [paletSettings, setPaletSettings] = useState<PaletSettings>(DEFAULT_PALET_SETTINGS);
   const [loading, setLoading] = useState(true);
   const [viewingTicketId, setViewingTicketId] = useState<string | null>(null);
+  const [viewingPaletTicket, setViewingPaletTicket] = useState<PaletTicketRecord | null>(null);
+  const [paletBusyId, setPaletBusyId] = useState<string | null>(null);
   
   // Filtros
   const [filterDate, setFilterDate] = useState(() => getPanamaLocalISODate());
@@ -55,6 +63,19 @@ export default function Tickets() {
       } else {
         console.error("Supabase Error:", error);
       }
+
+      // Fetch independent PALETS tickets for this vendor & date (paginated & authenticated)
+      const [pRows, pCfg] = await Promise.all([
+        fetchPaletTickets({
+          startDate: filterDate,
+          endDate: filterDate,
+          vendorId: store.currentUser?.username || 'vendedor_desconocido',
+        }).catch(() => [] as PaletTicketRecord[]),
+        fetchPaletSettings().catch(() => DEFAULT_PALET_SETTINGS),
+      ]);
+
+      setPaletTickets(pRows);
+      setPaletSettings(pCfg);
     } catch (err) {
       console.error("Network error on fetchTickets:", err);
     } finally {
@@ -259,6 +280,41 @@ export default function Tickets() {
     }
   };
 
+  const handleReprintPalet = async (pt: PaletTicketRecord) => {
+    setPaletBusyId(pt.id);
+    try {
+      await incrementPaletReprint(pt.id).catch(() => {});
+      const text = buildPaletTicketPrintText(pt, {
+        ticketHeader: store.ticketHeader,
+        ticketFooter: store.ticketFooter,
+        settings: paletSettings,
+        isReprint: true,
+      });
+      await printPaletText(text);
+      fetchTickets();
+    } finally {
+      setPaletBusyId(null);
+    }
+  };
+
+  const handleAnularPalet = async (pt: PaletTicketRecord) => {
+    const ref = `#${pt.ticket_number || pt.id.split('-')[0].toUpperCase()}`;
+    if (!window.confirm(`¿Confirmas anular el ticket PALETS ${ref} ($${Number(pt.total_amount).toFixed(2)})?\n\nSe conservará el registro original para auditoría.`)) {
+      return;
+    }
+    setPaletBusyId(pt.id);
+    try {
+      await cancelPaletSaleOperator(pt.id, 'Anulación en punto de venta', store.cancelGraceMinutes ?? 10);
+      alert(`Ticket PALETS ${ref} anulado formalmente.`);
+      fetchTickets();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert(msg);
+    } finally {
+      setPaletBusyId(null);
+    }
+  };
+
   // Filtrado de tickets del lado del cliente para mayor rapidez y simplicidad
   const filteredTickets = tickets.filter(t => {
      const matchesLottery = filterLottery === 'all' || t.ticket_numbers?.some((n: any) => n.draw_id === filterLottery);
@@ -267,8 +323,11 @@ export default function Tickets() {
   });
 
   return (
-    <div className="flex flex-col h-full w-full overflow-hidden" style={{ padding: 'var(--spacing-md)' }}>
-      <header className="flex justify-between items-center mb-4 pl-12 md:pl-0">
+    <div
+      className="flex flex-col h-full min-h-0 w-full overflow-hidden"
+      style={{ padding: 'var(--spacing-md)', paddingBottom: 'calc(var(--spacing-md) + var(--app-safe-bottom, 0px))' }}
+    >
+      <header className="flex flex-wrap justify-between items-center gap-2 mb-4">
          <div>
             <h2 className="text-teal-400 font-bold text-xl">Mis Tickets</h2>
             <span className="text-gray-400 text-xs">Consulta de ventas por fecha y sorteo</span>
@@ -403,14 +462,129 @@ export default function Tickets() {
              </div>
           </div>
         ))}
-        {!loading && filteredTickets.length === 0 && (
+        {!loading && filteredTickets.length === 0 && paletTickets.length === 0 && (
            <p className="text-gray-500 text-center py-10 italic">No hay tickets registrados con los filtros seleccionados.</p>
         )}
+
+        {/* Tickets independientes de PALETS ($1.00 c/u) — solo si existen en la fecha */}
+        {!loading && paletTickets.length > 0 && (() => {
+          const filteredPalets = paletTickets.filter(
+            (pt) =>
+              (filterLottery === 'all' || pt.draw_id === filterLottery) &&
+              (filterStatus === 'all' || pt.status === filterStatus)
+          );
+          if (filteredPalets.length === 0) return null;
+
+          const validPaletSales = filteredPalets
+            .filter((pt) => pt.status !== 'cancelled' && !pt.is_simulation)
+            .reduce((sum, pt) => sum + (Number(pt.total_amount) || 0), 0);
+          const paletCommPct = paletSettings.vendorCommissionPct ?? 0;
+          const paletCommAmt = validPaletSales * (paletCommPct / 100);
+          const paletPaidTotal = filteredPalets
+            .filter((pt) => pt.status !== 'cancelled' && pt.palet_payout)
+            .reduce((sum, pt) => sum + Number(pt.palet_payout?.amount || 0), 0);
+
+          return (
+            <div className="mt-3 pt-3 border-t border-amber-700/40 flex flex-col gap-2">
+              <h4 className="text-amber-400 font-black text-xs uppercase tracking-wider">
+                🎯 Tickets PALETS ($1.00 c/u) — {filteredPalets.length}
+              </h4>
+              {filteredPalets.map((pt) => {
+                const isCancelled = pt.status === 'cancelled';
+                const isPaid = pt.status === 'paid';
+                const clientText = formatPaletClientDisplay(pt.client_name, pt.client_identifier, pt.id, pt.ticket_number);
+                return (
+                  <div key={pt.id} className="surface flex-col gap-sm bg-slate-900 border border-amber-700/50 p-3.5 rounded-xl shadow-md" style={{ opacity: isCancelled ? 0.6 : 1 }}>
+                    <div className="flex justify-between items-center border-b border-slate-800 pb-1.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-amber-400 font-mono text-sm">
+                          PALET #{pt.ticket_number || pt.id.split('-')[0].toUpperCase()}
+                        </span>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase ${
+                          isCancelled ? 'text-red-400 bg-red-950/40' : isPaid ? 'text-blue-300 bg-blue-950/50' : 'text-green-400 bg-green-950/40'
+                        }`}>
+                          {isCancelled ? 'Anulado' : isPaid ? 'Pagado' : 'Válido'}
+                        </span>
+                      </div>
+                      <span className="text-amber-300 font-mono text-xs font-bold">
+                        {(pt.palet_plays || []).map((p) => `${p.numbers} (${p.quantity || p.amount}u)`).join(', ')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center text-xs text-gray-400 mt-1">
+                      <span>Cliente: <strong className="text-white">{clientText}</strong> · {pt.draw_name || pt.draw_id}</span>
+                      <span className="text-slate-400 font-mono">{formatPanamaTime(pt.created_at, false)}</span>
+                    </div>
+                    <div className="flex justify-between items-center text-xs mt-1">
+                      <span className="text-gray-400">Total: <strong className="text-teal-400 font-mono">${Number(pt.total_amount).toFixed(2)}</strong></span>
+                      {pt.palet_payout && (
+                        <span className="text-emerald-400 font-bold">Premio Pagado: ${Number(pt.palet_payout.amount).toFixed(2)}</span>
+                      )}
+                    </div>
+                    <div className="flex justify-between gap-sm mt-2 pt-2 border-t border-slate-800/60">
+                      <button
+                        type="button"
+                        onClick={() => setViewingPaletTicket(pt)}
+                        className="flex-1 bg-slate-800 hover:bg-slate-700 text-gray-200 py-1.5 rounded-lg text-xs font-bold"
+                      >
+                        Detalles
+                      </button>
+                      {!isCancelled && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={paletBusyId === pt.id}
+                            onClick={() => handleReprintPalet(pt)}
+                            className="flex-1 bg-blue-900/50 text-blue-300 border border-blue-700/50 py-1.5 rounded-lg text-xs font-bold flex justify-center items-center gap-1"
+                          >
+                            <Printer size={13} /> Re-imprimir
+                          </button>
+                          {!isPaid && (
+                            <button
+                              type="button"
+                              disabled={paletBusyId === pt.id}
+                              onClick={() => handleAnularPalet(pt)}
+                              className="flex-1 bg-red-950/40 text-red-400 border border-red-900/40 py-1.5 rounded-lg text-xs font-bold flex justify-center items-center gap-1"
+                            >
+                              <XCircle size={13} /> Anular
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Resumen independiente PALETS */}
+              <div className="bg-amber-950/30 border border-amber-700/40 p-3 rounded-xl text-xs text-amber-100 space-y-1">
+                <div className="font-black text-amber-400 uppercase tracking-wider">Resumen Independiente PALETS</div>
+                <div className="flex justify-between">
+                  <span>Venta Bruta PALETS:</span>
+                  <strong className="font-mono">${validPaletSales.toFixed(2)}</strong>
+                </div>
+                <div className="flex justify-between">
+                  <span>Comisión PALETS ({paletCommPct}%):</span>
+                  <strong className="font-mono text-yellow-400">-${paletCommAmt.toFixed(2)}</strong>
+                </div>
+                {paletPaidTotal > 0 && (
+                  <div className="flex justify-between">
+                    <span>Premios PALETS Pagados:</span>
+                    <strong className="font-mono text-red-400">-${paletPaidTotal.toFixed(2)}</strong>
+                  </div>
+                )}
+                <div className="flex justify-between border-t border-amber-800/40 pt-1 font-bold">
+                  <span>Neto PALETS a Entregar:</span>
+                  <strong className="font-mono text-teal-300">${(validPaletSales - paletCommAmt - paletPaidTotal).toFixed(2)}</strong>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Resumen de Ventas de la lista filtrada */}
       {!loading && filteredTickets.length > 0 && (
-        <div className="flex-none surface flex-col gap-1 text-white p-3 rounded-xl border border-slate-800 bg-slate-900 shadow-md mb-16">
+        <div className="flex-none surface flex-col gap-1 text-white p-3 rounded-xl border border-slate-800 bg-slate-900 shadow-md mb-2">
           <h3 className="text-teal-400 font-bold mb-1 text-[11px] uppercase tracking-wider border-b border-slate-800 pb-1">Resumen del Filtro</h3>
           {(() => {
             const activeTickets = filteredTickets.filter(t => t.status !== 'cancelled');
@@ -449,6 +623,14 @@ export default function Tickets() {
       )}
 
       {viewingTicketId && <TicketDetailsModal ticketId={viewingTicketId} onClose={() => setViewingTicketId(null)} />}
+      {viewingPaletTicket && (
+        <PaletTicketDetailsModal
+          ticket={viewingPaletTicket}
+          settings={paletSettings}
+          onClose={() => setViewingPaletTicket(null)}
+          onUpdated={fetchTickets}
+        />
+      )}
 
     </div>
   );

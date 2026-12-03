@@ -1,5 +1,5 @@
 import { Outlet, Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Trophy, Users, Building, Calendar, Settings, FileText, ChevronRight, LogOut, Ticket, Bell, Menu, X, Sparkles, Plus, Film, Handshake, Calculator } from 'lucide-react';
+import { LayoutDashboard, Trophy, Users, Building, Calendar, Settings, FileText, ChevronRight, LogOut, Ticket, Bell, Menu, X, Sparkles, Plus, Film, Handshake, Calculator, Layers } from 'lucide-react';
 import { useStore } from '../../store/useStore';
 import { useNavigate } from 'react-router-dom';
 import { useEffect, useState } from 'react';
@@ -72,6 +72,7 @@ export default function AdminLayout() {
   const currentUser = store.currentUser;
   const isSuperAdmin = !currentUser?.isSubAdmin;
   const canManageLotteries = isSuperAdmin || currentUser?.allowManageLotteries === true;
+  const canManageGlobalPalets = isSuperAdmin || currentUser?.allowPaletAdmin === true;
 
   const navLinks = [
     { group: 'PRINCIPAL', items: [
@@ -86,6 +87,11 @@ export default function AdminLayout() {
       { to: '/admin/risk', label: 'Bancas (Respaldo)', icon: <Building size={18} /> },
       ...(canManageLotteries ? [{ to: '/admin/lotteries', label: 'Sorteos', icon: <Calendar size={18} /> }] : []),
     ]},
+    ...(canManageGlobalPalets ? [{
+      group: 'PALETS (INDEPENDIENTE)', items: [
+        { to: '/admin/palets', label: 'PALETS', icon: <Layers size={18} /> },
+      ]
+    }] : []),
     { group: 'FINANCIERO', items: [
       { to: '/admin/settlement', label: 'Cuadre por Vendedor', icon: <Calculator size={18} /> },
       { to: '/admin/reports', label: 'Reportes', icon: <FileText size={18} /> },
@@ -102,7 +108,17 @@ export default function AdminLayout() {
   const SidebarContent = () => (
     <>
       {/* Logo */}
-      <div style={{ padding: '1.5rem', borderBottom: '1px solid rgba(255,255,255,0.05)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+      <div
+        style={{
+          padding: '1.1rem 1.25rem',
+          paddingTop: 'calc(1.1rem + var(--app-safe-top, 0px))',
+          borderBottom: '1px solid rgba(255,255,255,0.05)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexShrink: 0,
+        }}
+      >
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <h2 style={{ fontSize: '1.1rem', margin: 0, color: '#3399ff', fontWeight: 800 }}>GO</h2>
@@ -124,15 +140,16 @@ export default function AdminLayout() {
         {/* Botón cerrar en móvil */}
         <button 
           onClick={() => setSidebarOpen(false)}
-          style={{ background: 'transparent', border: 'none', color: '#8b9bb4', cursor: 'pointer', display: 'none' }}
+          style={{ background: 'transparent', border: 'none', color: '#8b9bb4', cursor: 'pointer', display: 'none', padding: '0.35rem' }}
           className="sidebar-close-btn"
+          aria-label="Cerrar menú"
         >
-          <X size={20} />
+          <X size={22} />
         </button>
       </div>
 
       {/* Nav */}
-      <nav style={{ flex: 1, padding: '1rem 0', overflowY: 'auto' }}>
+      <nav style={{ flex: 1, minHeight: 0, padding: '0.75rem 0', overflowY: 'auto', overscrollBehavior: 'contain', WebkitOverflowScrolling: 'touch' }}>
         {navLinks.map(group => (
           <div key={group.group}>
             <div style={{ padding: '0 1.5rem', fontSize: '0.65rem', color: '#5b6b84', fontWeight: 'bold', letterSpacing: '1px', margin: '1rem 0 0.5rem 0' }}>
@@ -158,7 +175,17 @@ export default function AdminLayout() {
       </nav>
 
       {/* Footer */}
-      <div style={{ padding: '1rem 1.5rem', borderTop: '1px solid rgba(255,255,255,0.05)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+      <div
+        style={{
+          padding: '0.9rem 1.25rem',
+          paddingBottom: 'calc(0.9rem + var(--app-safe-bottom, 0px))',
+          borderTop: '1px solid rgba(255,255,255,0.05)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexShrink: 0,
+        }}
+      >
          <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem' }}>
            <div style={{ width: '32px', height: '32px', borderRadius: '50%', backgroundColor: '#0f766e', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 'bold' }}>
              {currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : 'A'}
@@ -216,15 +243,18 @@ export default function AdminLayout() {
                 /* ── RESPONSIVE GLOBAL PARA TODAS LAS PÁGINAS DEL ADMIN ── */
         @media (max-width: 768px) {
           .admin-layout-root {
-            width: 100vw !important;
-            max-width: 100vw !important;
+            width: 100% !important;
+            max-width: 100% !important;
             overflow-x: hidden !important;
           }
           main {
             padding: 0 !important;
-            padding-bottom: 5rem !important;
-            width: 100vw !important;
-            max-width: 100vw !important;
+            padding-bottom: calc(4.5rem + var(--app-safe-bottom, 0px)) !important;
+            padding-left: var(--app-safe-left, 0px) !important;
+            padding-right: var(--app-safe-right, 0px) !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            min-height: 0 !important;
             box-sizing: border-box !important;
             overflow-y: auto !important;
             overflow-x: hidden !important;
@@ -234,7 +264,7 @@ export default function AdminLayout() {
             padding: 0.75rem !important;
             box-sizing: border-box !important;
             width: 100% !important;
-            max-width: 100vw !important;
+            max-width: 100% !important;
           }
           /* Asegurar que las tarjetas no desborden la pantalla */
           main div, main section {
@@ -243,7 +273,7 @@ export default function AdminLayout() {
           /* ENVOLTURA AUTOMÁTICA DE TABLAS CON SCROLL HORIZONTAL SUAVE */
           main table {
             display: table !important;
-            min-width: 650px !important;
+            min-width: 600px !important;
             width: 100% !important;
           }
           /* Contenedores de tablas: scroll horizontal suave para que nada se corte */
@@ -264,7 +294,7 @@ export default function AdminLayout() {
         `}</style>
 
 
-      <div className="admin-layout-root" style={{ display: 'flex', width: '100vw', backgroundColor: '#f0f4f8', color: '#333', overflow: 'hidden' }}>
+      <div className="admin-layout-root" style={{ display: 'flex', width: '100%', backgroundColor: '#f0f4f8', color: '#333', overflow: 'hidden' }}>
         
         {/* ── SIDEBAR DESKTOP ── */}
         <aside className="admin-sidebar-desktop" style={{
@@ -296,7 +326,10 @@ export default function AdminLayout() {
               className="admin-sidebar-mobile"
               style={{
                 position: 'relative',
-                width: '280px',
+                width: 'min(280px, 84vw)',
+                height: '100%',
+                maxHeight: '100dvh',
+                paddingLeft: 'var(--app-safe-left, 0px)',
                 backgroundColor: '#17233D',
                 color: '#fff',
                 display: 'flex',
@@ -311,7 +344,7 @@ export default function AdminLayout() {
         )}
 
         {/* ── CONTENIDO PRINCIPAL ── */}
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           
           {/* Top bar móvil */}
           <header
@@ -320,7 +353,10 @@ export default function AdminLayout() {
               display: 'none',
               alignItems: 'center',
               justifyContent: 'space-between',
-              padding: '0.75rem 1rem',
+              paddingTop: 'calc(0.65rem + var(--app-safe-top, 0px))',
+              paddingBottom: '0.65rem',
+              paddingLeft: 'calc(0.875rem + var(--app-safe-left, 0px))',
+              paddingRight: 'calc(0.875rem + var(--app-safe-right, 0px))',
               backgroundColor: '#17233D',
               color: '#fff',
               boxShadow: '0 2px 8px rgba(0,0,0,0.2)',
@@ -331,6 +367,7 @@ export default function AdminLayout() {
             <button
               onClick={() => setSidebarOpen(true)}
               style={{ background: 'transparent', border: 'none', color: '#fff', cursor: 'pointer', padding: '0.4rem' }}
+              aria-label="Abrir menú administrativo"
             >
               <Menu size={24} />
             </button>
@@ -341,15 +378,16 @@ export default function AdminLayout() {
                 navigate('/login', { replace: true });
               }}
               style={{ background: 'transparent', border: 'none', color: '#dc3545', cursor: 'pointer', padding: '0.4rem' }}
+              aria-label="Cerrar sesión"
             >
               <LogOut size={20} />
             </button>
           </header>
 
           {/* Main Content */}
-          <main style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', position: 'relative' }}>
+          <main style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', position: 'relative' }}>
             {/* Notificaciones Toast */}
-            <div style={{ position: 'fixed', top: '70px', right: '20px', zIndex: 9999, display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ position: 'fixed', top: 'calc(70px + var(--app-safe-top, 0px))', right: 'calc(16px + var(--app-safe-right, 0px))', zIndex: 9999, display: 'flex', flexDirection: 'column', gap: '10px' }}>
                {alerts.map(alert => (
                  <div key={alert.id} style={{
                     backgroundColor: '#ef4444',

@@ -1,14 +1,41 @@
 @import "tailwindcss";
 
-/* Safe Area Utilities for Android navigation bar & iOS home indicator */
-.pb-safe {
-  padding-bottom: max(env(safe-area-inset-bottom, 0px), 24px) !important;
+/* ========================================================================= */
+/* GLOBAL SAFE AREA & ANDROID EDGE-TO-EDGE SYSTEM BAR INSETS                 */
+/* Combines Capacitor 8 SystemBars CSS vars (--safe-area-inset-*) with       */
+/* native WebView/browser env(safe-area-inset-*) across all Android OEMs.     */
+/* ========================================================================= */
+:root {
+  --app-safe-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px));
+  --app-safe-bottom: max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
+  --app-safe-left: max(var(--safe-area-inset-left, 0px), env(safe-area-inset-left, 0px));
+  --app-safe-right: max(var(--safe-area-inset-right, 0px), env(safe-area-inset-right, 0px));
 }
+
 .pt-safe {
-  padding-top: max(env(safe-area-inset-top, 0px), 16px) !important;
+  padding-top: var(--app-safe-top) !important;
+}
+.pb-safe {
+  padding-bottom: max(calc(0.5rem + var(--app-safe-bottom)), 12px) !important;
+}
+.pb-safe-bottom {
+  padding-bottom: var(--app-safe-bottom) !important;
+}
+.pl-safe {
+  padding-left: var(--app-safe-left) !important;
+}
+.pr-safe {
+  padding-right: var(--app-safe-right) !important;
 }
 .mb-safe {
-  margin-bottom: max(env(safe-area-inset-bottom, 0px), 24px) !important;
+  margin-bottom: var(--app-safe-bottom) !important;
+}
+
+.modal-safe-container {
+  padding: max(1rem, var(--app-safe-top)) max(1rem, var(--app-safe-right)) max(1rem, var(--app-safe-bottom)) max(1rem, var(--app-safe-left));
+}
+.modal-safe-panel {
+  max-height: calc(100dvh - 2rem - var(--app-safe-top) - var(--app-safe-bottom));
 }
 
 :root {

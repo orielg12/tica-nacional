@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../../utils/supabase';
 import { useStore } from '../../store/useStore';
-import { getLocalISODate, getStartOfDayUTC, getEndOfDayUTC } from '../../utils/dateUtils';
+import { getPanamaLocalISODate, getStartOfPanamaDayUTC, getEndOfPanamaDayUTC } from '../../utils/dateUtils';
 import { 
   Calculator, 
   Printer, 
@@ -20,6 +20,8 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { BluetoothSerial } from '@e-is/capacitor-bluetooth-serial';
 import TicketDetailsModal from '../../components/TicketDetailsModal';
+import { fetchPaletPayoutsScoped, fetchPaletSettings, fetchPaletTickets } from '../../services/paletService';
+import { DEFAULT_PALET_SETTINGS, type PaletTicketRecord } from '../../utils/paletRules';
 
 interface VendorSummary {
   vendorId: string;
@@ -32,15 +34,24 @@ interface VendorSummary {
   commissionAmount: number;
   payoutsAmount: number;
   payoutsCount: number;
-  netDue: number; // positive = vendor owes bank, negative = bank owes vendor
+  netDue: number; // Tradicional: positive = vendor owes bank, negative = bank owes vendor
+  paletValidCount: number;
+  paletCancelledCount: number;
+  paletGross: number;
+  paletCommission: number;
+  paletPayouts: number;
+  paletPayoutsCount: number;
+  paletNet: number;
+  grandNetDue: number; // Tradicional + PALETS
   isSettled: boolean;
   settledAt?: string;
   tickets: any[];
+  paletTickets: PaletTicketRecord[];
 }
 
 export default function VendorSettlement() {
   const store = useStore();
-  const [selectedDate, setSelectedDate] = useState(() => getLocalISODate());
+  const [selectedDate, setSelectedDate] = useState(() => getPanamaLocalISODate());
   const [loading, setLoading] = useState(false);
   const [summaries, setSummaries] = useState<VendorSummary[]>([]);
   const [selectedVendorFilter, setSelectedVendorFilter] = useState<string>('all');
@@ -63,19 +74,24 @@ export default function VendorSettlement() {
   const loadSettlementData = async () => {
     setLoading(true);
     try {
-      // 1. Fetch all tickets for the selected day
+      // 1. Fetch all traditional tickets + independent PALETS for the selected day (Panamá)
       let query = supabase
         .from('tickets')
         .select('id, ticket_number, client_name, total_amount, status, created_at, vendor_id, ticket_numbers(amount, draw_id, number_played)')
-        .gte('created_at', getStartOfDayUTC(selectedDate))
-        .lte('created_at', getEndOfDayUTC(selectedDate))
+        .gte('created_at', getStartOfPanamaDayUTC(selectedDate))
+        .lte('created_at', getEndOfPanamaDayUTC(selectedDate))
         .order('created_at', { ascending: false });
 
       if (subAdminVendorIds && subAdminVendorIds.length > 0) {
         query = query.in('vendor_id', subAdminVendorIds);
       }
 
-      const { data: ticketsData, error: tErr } = await query;
+      const [{ data: ticketsData, error: tErr }, paletTicketsAll, paletSettings, paletPayoutsAll] = await Promise.all([
+        query,
+        fetchPaletTickets({ startDate: selectedDate, endDate: selectedDate }).catch(() => [] as PaletTicketRecord[]),
+        fetchPaletSettings().catch(() => DEFAULT_PALET_SETTINGS),
+        fetchPaletPayoutsScoped({ startDate: selectedDate, endDate: selectedDate }).catch(() => []),
+      ]);
       if (tErr) throw tErr;
 
       const tickets = ticketsData || [];
@@ -119,7 +135,7 @@ export default function VendorSettlement() {
         if (u.username) usersMap[u.username.toLowerCase()] = u;
       });
 
-      // 4. Group by vendor
+      // 4. Group by vendor (tradicional + PALETS independiente)
       const vendorGroups: Record<string, {
         validTicketsCount: number;
         cancelledTicketsCount: number;
@@ -128,30 +144,15 @@ export default function VendorSettlement() {
         payoutsAmount: number;
         payoutsCount: number;
         tickets: any[];
+        paletValidCount: number;
+        paletCancelledCount: number;
+        paletGross: number;
+        paletPayouts: number;
+        paletPayoutsCount: number;
+        paletTickets: PaletTicketRecord[];
       }> = {};
 
-      // Seed with registered vendors so even vendors with 0 sales show up
-      store.users
-        .filter(u => u.role === 'Vendedor' || u.role === 'Admin')
-        .filter(u => !isSubAdmin || u.parentAdminId === currentUser?.username || u.username === currentUser?.username)
-        .forEach(u => {
-          const vKey = (u.username || 'anonimo').toLowerCase();
-          if (!vendorGroups[vKey]) {
-            vendorGroups[vKey] = {
-              validTicketsCount: 0,
-              cancelledTicketsCount: 0,
-              grossSales: 0,
-              cancelledAmount: 0,
-              payoutsAmount: 0,
-              payoutsCount: 0,
-              tickets: []
-            };
-          }
-        });
-
-      // Distribute tickets into vendor buckets
-      tickets.forEach(t => {
-        const vKey = (t.vendor_id || 'anonimo').toLowerCase();
+      const ensureBucket = (vKey: string) => {
         if (!vendorGroups[vKey]) {
           vendorGroups[vKey] = {
             validTicketsCount: 0,
@@ -160,9 +161,29 @@ export default function VendorSettlement() {
             cancelledAmount: 0,
             payoutsAmount: 0,
             payoutsCount: 0,
-            tickets: []
+            tickets: [],
+            paletValidCount: 0,
+            paletCancelledCount: 0,
+            paletGross: 0,
+            paletPayouts: 0,
+            paletPayoutsCount: 0,
+            paletTickets: [],
           };
         }
+      };
+
+      // Seed with registered vendors so even vendors with 0 sales show up
+      store.users
+        .filter(u => u.role === 'Vendedor' || u.role === 'Admin')
+        .filter(u => !isSubAdmin || u.parentAdminId === currentUser?.username || u.username === currentUser?.username)
+        .forEach(u => {
+          ensureBucket((u.username || 'anonimo').toLowerCase());
+        });
+
+      // Distribute traditional tickets into vendor buckets
+      tickets.forEach(t => {
+        const vKey = (t.vendor_id || 'anonimo').toLowerCase();
+        ensureBucket(vKey);
 
         vendorGroups[vKey].tickets.push(t);
         const amount = parseFloat(t.total_amount) || 0;
@@ -174,7 +195,6 @@ export default function VendorSettlement() {
           vendorGroups[vKey].validTicketsCount += 1;
           vendorGroups[vKey].grossSales += amount;
           
-          // Check if this valid ticket had prizes paid
           const ticketPayout = payoutsMap[t.id] || 0;
           if (ticketPayout > 0) {
             vendorGroups[vKey].payoutsAmount += ticketPayout;
@@ -182,6 +202,32 @@ export default function VendorSettlement() {
           }
         }
       });
+
+      // Distribute independent PALETS tickets into vendor buckets
+      paletTicketsAll.forEach(pt => {
+        if (pt.is_simulation) return;
+        const vKey = (pt.vendor_id || 'anonimo').toLowerCase();
+        if (subAdminVendorIds && !subAdminVendorIds.some(sv => sv.toLowerCase() === vKey)) return;
+        ensureBucket(vKey);
+        vendorGroups[vKey].paletTickets.push(pt);
+        if (pt.status === 'cancelled') {
+          vendorGroups[vKey].paletCancelledCount += 1;
+        } else {
+          vendorGroups[vKey].paletValidCount += 1;
+          vendorGroups[vKey].paletGross += Number(pt.total_amount) || 0;
+        }
+      });
+
+      // Distribute independent PALETS payouts by paid_by cashier
+      paletPayoutsAll.forEach(po => {
+        const pKey = (po.paid_by || po.ticket_vendor_id || 'anonimo').toLowerCase();
+        if (subAdminVendorIds && !subAdminVendorIds.some(sv => sv.toLowerCase() === pKey)) return;
+        ensureBucket(pKey);
+        vendorGroups[pKey].paletPayouts += Number(po.amount) || 0;
+        vendorGroups[pKey].paletPayoutsCount += 1;
+      });
+
+      const paletCommPct = paletSettings.vendorCommissionPct ?? 0;
 
       // 5. Compile final VendorSummary array
       const list: VendorSummary[] = Object.entries(vendorGroups).map(([vKey, data]) => {
@@ -191,6 +237,9 @@ export default function VendorSettlement() {
         
         const commissionAmount = data.grossSales * (commissionPerc / 100);
         const netDue = data.grossSales - commissionAmount - data.payoutsAmount;
+        const paletCommission = data.paletGross * (paletCommPct / 100);
+        const paletNet = data.paletGross - paletCommission - data.paletPayouts;
+        const grandNetDue = netDue + paletNet;
 
         const settlementStored = localStorage.getItem(getSettlementStorageKey(selectedDate, vKey));
         const isSettled = !!settlementStored;
@@ -207,15 +256,26 @@ export default function VendorSettlement() {
           payoutsAmount: data.payoutsAmount,
           payoutsCount: data.payoutsCount,
           netDue,
+          paletValidCount: data.paletValidCount,
+          paletCancelledCount: data.paletCancelledCount,
+          paletGross: data.paletGross,
+          paletCommission,
+          paletPayouts: data.paletPayouts,
+          paletPayoutsCount: data.paletPayoutsCount,
+          paletNet,
+          grandNetDue,
           isSettled,
           settledAt: settlementStored || undefined,
-          tickets: data.tickets
+          tickets: data.tickets,
+          paletTickets: data.paletTickets
         };
       });
 
       // Sort: active sellers first, then alphabetical
       list.sort((a, b) => {
-        if (b.grossSales !== a.grossSales) return b.grossSales - a.grossSales;
+        if ((b.grossSales + b.paletGross) !== (a.grossSales + a.paletGross)) {
+          return (b.grossSales + b.paletGross) - (a.grossSales + a.paletGross);
+        }
         return a.vendorName.localeCompare(b.vendorName);
       });
 
@@ -255,7 +315,16 @@ export default function VendorSettlement() {
       weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
     });
 
-    let text = `${store.ticketHeader}
+    const paletPrintBlock = (summary.paletGross > 0 || summary.paletPayouts > 0) ? `--------------------------------
+SUBTOTAL PALETS ($1.00 c/u):
+Tickets PALETS: ${summary.paletValidCount} (${summary.paletCancelledCount} anulados)
+(+) Venta PALETS:       $${summary.paletGross.toFixed(2)}
+(-) Comisión PALETS:   -$${summary.paletCommission.toFixed(2)}
+(-) Premios PALETS:    -$${summary.paletPayouts.toFixed(2)}
+(=) Neto PALETS:        $${summary.paletNet.toFixed(2)}
+` : '';
+
+    const text = `${store.ticketHeader}
 ================================
 COMPROBANTE DE CUADRE / CIERRE
 ================================
@@ -263,16 +332,16 @@ Fecha: ${formattedDate}
 Cajero: ${summary.vendorName.toUpperCase()}
 Usuario: @${summary.vendorId}
 --------------------------------
-RESUMEN OPERATIVO:
+RESUMEN TRADICIONAL:
 Tickets Válidos: ${summary.validTicketsCount}
 Tickets Anulados: ${summary.cancelledTicketsCount} ($${summary.cancelledAmount.toFixed(2)})
---------------------------------
 (+) Venta Bruta:        $${summary.grossSales.toFixed(2)}
 (-) Comisión (${summary.commissionPerc}%):     -$${summary.commissionAmount.toFixed(2)}
 (-) Premios Pagados:    -$${summary.payoutsAmount.toFixed(2)}
---------------------------------
-${summary.netDue >= 0 ? 'TOTAL A ENTREGAR:' : 'BANCA REEMBOLSA:'}
-$${Math.abs(summary.netDue).toFixed(2)}
+(=) Neto Tradicional:   $${summary.netDue.toFixed(2)}
+${paletPrintBlock}--------------------------------
+${summary.grandNetDue >= 0 ? 'TOTAL GENERAL A ENTREGAR:' : 'BANCA REEMBOLSA TOTAL:'}
+$${Math.abs(summary.grandNetDue).toFixed(2)}
 ================================
 Estado: ${summary.isSettled ? 'LIQUIDADO' : 'PENDIENTE DE ENTREGA'}
 ${summary.settledAt ? `(${summary.settledAt})\n` : ''}
@@ -314,16 +383,20 @@ ${store.ticketFooter}
 
   // Share via WhatsApp
   const handleShareWhatsApp = (summary: VendorSummary) => {
-    const netTitle = summary.netDue >= 0 ? '💵 *TOTAL A ENTREGAR A BANCA:*' : '🏦 *REEMBOLSO A FAVOR DEL CAJERO:*';
+    const netTitle = summary.grandNetDue >= 0 ? '💵 *TOTAL GENERAL A ENTREGAR A BANCA:*' : '🏦 *REEMBOLSO TOTAL AL CAJERO:*';
+    const paletWa = (summary.paletGross > 0 || summary.paletPayouts > 0)
+      ? `\n-----------------------------------\n🎯 *PALETS ($1.00 c/u):* $${summary.paletGross.toFixed(2)} (${summary.paletValidCount} tks) | Premios: -$${summary.paletPayouts.toFixed(2)} | Neto: *$${summary.paletNet.toFixed(2)}*`
+      : '';
     const text = `📊 *LIQUIDACIÓN DIARIA - ${store.ticketHeader || 'BANCA'}*
 📅 *Fecha:* ${selectedDate}
 👤 *Cajero:* ${summary.vendorName} (@${summary.vendorId})
 -----------------------------------
-📈 *Venta Bruta:* $${summary.grossSales.toFixed(2)} (${summary.validTicketsCount} tickets)
-${summary.cancelledTicketsCount > 0 ? `🚫 *Anulados:* ${summary.cancelledTicketsCount} tickets ($${summary.cancelledAmount.toFixed(2)})\n` : ''}🤝 *Tu Comisión (${summary.commissionPerc}%):* -$${summary.commissionAmount.toFixed(2)}
-🏆 *Premios Pagados:* -$${summary.payoutsAmount.toFixed(2)}
+📈 *Venta Tradicional:* $${summary.grossSales.toFixed(2)} (${summary.validTicketsCount} tickets)
+${summary.cancelledTicketsCount > 0 ? `🚫 *Anulados:* ${summary.cancelledTicketsCount} tickets ($${summary.cancelledAmount.toFixed(2)})\n` : ''}🤝 *Comisión (${summary.commissionPerc}%):* -$${summary.commissionAmount.toFixed(2)}
+🏆 *Premios Tradicionales:* -$${summary.payoutsAmount.toFixed(2)}
+💰 *Neto Tradicional:* $${summary.netDue.toFixed(2)}${paletWa}
 -----------------------------------
-${netTitle} *$${Math.abs(summary.netDue).toFixed(2)}*
+${netTitle} *$${Math.abs(summary.grandNetDue).toFixed(2)}*
 -----------------------------------
 📌 *Estado:* ${summary.isSettled ? '✅ LIQUIDADO' : '⏳ PENDIENTE DE ENTREGA'}`;
 
@@ -341,8 +414,11 @@ ${netTitle} *$${Math.abs(summary.netDue).toFixed(2)}*
   const totalGrossSales = displayedSummaries.reduce((sum, s) => sum + s.grossSales, 0);
   const totalCommissions = displayedSummaries.reduce((sum, s) => sum + s.commissionAmount, 0);
   const totalPayouts = displayedSummaries.reduce((sum, s) => sum + s.payoutsAmount, 0);
-  const totalNetRecaudar = displayedSummaries.reduce((sum, s) => sum + (s.netDue > 0 ? s.netDue : 0), 0);
-  const totalNetReembolsar = displayedSummaries.reduce((sum, s) => sum + (s.netDue < 0 ? Math.abs(s.netDue) : 0), 0);
+  const totalPaletGross = displayedSummaries.reduce((sum, s) => sum + s.paletGross, 0);
+  const totalPaletPayouts = displayedSummaries.reduce((sum, s) => sum + s.paletPayouts, 0);
+  const totalPaletNet = displayedSummaries.reduce((sum, s) => sum + s.paletNet, 0);
+  const totalNetRecaudar = displayedSummaries.reduce((sum, s) => sum + (s.grandNetDue > 0 ? s.grandNetDue : 0), 0);
+  const totalNetReembolsar = displayedSummaries.reduce((sum, s) => sum + (s.grandNetDue < 0 ? Math.abs(s.grandNetDue) : 0), 0);
   const totalValidTickets = displayedSummaries.reduce((sum, s) => sum + s.validTicketsCount, 0);
   const totalCancelledTickets = displayedSummaries.reduce((sum, s) => sum + s.cancelledTicketsCount, 0);
 
@@ -365,10 +441,10 @@ ${netTitle} *$${Math.abs(summary.netDue).toFixed(2)}*
 
         <div style={{ display: 'flex', gap: '0.8rem', flexWrap: 'wrap', alignItems: 'center' }}>
           <button 
-            onClick={() => setSelectedDate(getLocalISODate())}
+            onClick={() => setSelectedDate(getPanamaLocalISODate())}
             style={{ 
-              background: selectedDate === getLocalISODate() ? '#0f766e' : '#f1f5f9', 
-              color: selectedDate === getLocalISODate() ? 'white' : '#475569', 
+              background: selectedDate === getPanamaLocalISODate() ? '#0f766e' : '#f1f5f9', 
+              color: selectedDate === getPanamaLocalISODate() ? 'white' : '#475569', 
               border: 'none', 
               padding: '0.6rem 1rem', 
               borderRadius: '8px', 
@@ -489,6 +565,21 @@ ${netTitle} *$${Math.abs(summary.netDue).toFixed(2)}*
           </div>
         </div>
 
+        {(totalPaletGross > 0 || totalPaletPayouts > 0) && (
+          <div style={{ background: '#fffbeb', padding: '1.2rem', borderRadius: '12px', border: '1px solid #fcd34d', boxShadow: '0 2px 6px rgba(0,0,0,0.04)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#92400e', fontSize: '0.75rem', fontWeight: 800, textTransform: 'uppercase' }}>
+              <span>🎯 PALETS ($1.00 Independiente)</span>
+              <Trophy size={16} color="#d97706" />
+            </div>
+            <div style={{ fontSize: '1.8rem', fontWeight: 900, color: '#78350f', margin: '0.3rem 0' }}>
+              ${totalPaletGross.toFixed(2)}
+            </div>
+            <div style={{ fontSize: '0.75rem', color: '#92400e' }}>
+              Premios: -${totalPaletPayouts.toFixed(2)} · Neto: <strong>${totalPaletNet.toFixed(2)}</strong>
+            </div>
+          </div>
+        )}
+
         <div style={{ background: 'linear-gradient(135deg, #15803d 0%, #166534 100%)', color: 'white', padding: '1.2rem', borderRadius: '12px', boxShadow: '0 4px 12px rgba(21,128,61,0.25)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', opacity: 0.85, fontSize: '0.75rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
             <span>Neto a Recaudar Hoy</span>
@@ -523,7 +614,8 @@ ${netTitle} *$${Math.abs(summary.netDue).toFixed(2)}*
                 <th style={{ padding: '1rem', borderBottom: '2px solid #e2e8f0', textAlign: 'right' }}>(+) Venta Bruta</th>
                 <th style={{ padding: '1rem', borderBottom: '2px solid #e2e8f0', textAlign: 'right' }}>(-) Comisión</th>
                 <th style={{ padding: '1rem', borderBottom: '2px solid #e2e8f0', textAlign: 'right' }}>(-) Premios Pagados</th>
-                <th style={{ padding: '1rem', borderBottom: '2px solid #e2e8f0', textAlign: 'right' }}>(=) Neto a Entregar</th>
+                <th style={{ padding: '1rem', borderBottom: '2px solid #e2e8f0', textAlign: 'right' }}>🎯 PALETS Neto</th>
+                <th style={{ padding: '1rem', borderBottom: '2px solid #e2e8f0', textAlign: 'right' }}>(=) Total General</th>
                 <th style={{ padding: '1rem', borderBottom: '2px solid #e2e8f0', textAlign: 'center' }}>Estado</th>
                 <th style={{ padding: '1rem', borderBottom: '2px solid #e2e8f0', textAlign: 'center' }}>Acciones</th>
               </tr>
@@ -619,29 +711,45 @@ ${netTitle} *$${Math.abs(summary.netDue).toFixed(2)}*
                         )}
                       </td>
 
-                      {/* Neto a Entregar */}
+                      {/* PALETS independiente */}
                       <td style={{ padding: '1rem', textAlign: 'right' }}>
-                        {s.netDue > 0 ? (
+                        {s.paletGross > 0 || s.paletPayouts > 0 ? (
+                          <div>
+                            <div style={{ fontWeight: 800, color: '#b45309', fontSize: '0.92rem' }}>
+                              ${s.paletNet.toFixed(2)}
+                            </div>
+                            <div style={{ fontSize: '0.7rem', color: '#78350f' }}>
+                              V:${s.paletGross.toFixed(2)} {s.paletPayouts > 0 ? `| P:-$${s.paletPayouts.toFixed(2)}` : ''}
+                            </div>
+                          </div>
+                        ) : (
+                          <span style={{ color: '#94a3b8', fontSize: '0.85rem' }}>$0.00</span>
+                        )}
+                      </td>
+
+                      {/* Total General a Entregar (Tradicional + PALETS) */}
+                      <td style={{ padding: '1rem', textAlign: 'right' }}>
+                        {s.grandNetDue > 0 ? (
                           <div>
                             <span style={{ 
                               background: '#dcfce7', color: '#15803d', 
                               padding: '0.35rem 0.75rem', borderRadius: '8px', 
                               fontWeight: 900, fontSize: '1.05rem', display: 'inline-block' 
                             }}>
-                              +${s.netDue.toFixed(2)}
+                              +${s.grandNetDue.toFixed(2)}
                             </span>
                             <div style={{ fontSize: '0.7rem', color: '#166534', fontWeight: 'bold', marginTop: '0.2rem' }}>
                               Cajero entrega
                             </div>
                           </div>
-                        ) : s.netDue < 0 ? (
+                        ) : s.grandNetDue < 0 ? (
                           <div>
                             <span style={{ 
                               background: '#eff6ff', color: '#1d4ed8', 
                               padding: '0.35rem 0.75rem', borderRadius: '8px', 
                               fontWeight: 900, fontSize: '1.05rem', display: 'inline-block' 
                             }}>
-                              -${Math.abs(s.netDue).toFixed(2)}
+                              -${Math.abs(s.grandNetDue).toFixed(2)}
                             </span>
                             <div style={{ fontSize: '0.7rem', color: '#1e40af', fontWeight: 'bold', marginTop: '0.2rem' }}>
                               Banca reembolsa
@@ -727,7 +835,7 @@ ${netTitle} *$${Math.abs(summary.netDue).toFixed(2)}*
                             <Share2 size={14} /> WhatsApp
                           </button>
 
-                          {s.tickets.length > 0 && (
+                          {(s.tickets.length > 0 || s.paletTickets.length > 0) && (
                             <button
                               onClick={() => setExpandedVendor(isExpanded ? null : s.vendorId)}
                               style={{
@@ -745,7 +853,7 @@ ${netTitle} *$${Math.abs(summary.netDue).toFixed(2)}*
                               }}
                               title="Ver tickets de este vendedor"
                             >
-                              <Eye size={14} /> {isExpanded ? 'Ocultar' : `Tickets (${s.tickets.length})`}
+                              <Eye size={14} /> {isExpanded ? 'Ocultar' : `Tickets (${s.tickets.length + s.paletTickets.length})`}
                             </button>
                           )}
                         </div>
@@ -815,6 +923,42 @@ ${netTitle} *$${Math.abs(summary.netDue).toFixed(2)}*
                     Cliente: <b>{t.client_name}</b>
                   </div>
                 )}
+              </div>
+            ))}
+            {displayedSummaries.find(s => s.vendorId === expandedVendor)?.paletTickets.map(pt => (
+              <div
+                key={pt.id}
+                style={{
+                  padding: '0.8rem',
+                  borderRadius: '8px',
+                  border: pt.status === 'cancelled' ? '1px solid #fecaca' : '1px solid #fcd34d',
+                  background: pt.status === 'cancelled' ? '#fef2f2' : '#fffbeb',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.3rem' }}>
+                  <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#b45309', fontSize: '0.85rem' }}>
+                    🎯 PALET #{pt.ticket_number || pt.id.split('-')[0].toUpperCase()}
+                  </span>
+                  <span style={{
+                    fontSize: '0.7rem',
+                    fontWeight: 800,
+                    padding: '0.15rem 0.4rem',
+                    borderRadius: '4px',
+                    background: pt.status === 'cancelled' ? '#fee2e2' : pt.status === 'paid' ? '#dbeafe' : '#fef3c7',
+                    color: pt.status === 'cancelled' ? '#dc2626' : pt.status === 'paid' ? '#1d4ed8' : '#92400e',
+                  }}>
+                    {pt.status === 'cancelled' ? 'ANULADO' : pt.status === 'paid' ? 'PAGADO' : 'ACTIVO'}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', color: '#78350f' }}>
+                  <span>{pt.draw_name || pt.draw_id}</span>
+                  <span style={{ fontWeight: 800, color: pt.status === 'cancelled' ? '#dc2626' : '#0f172a', fontSize: '0.95rem' }}>
+                    ${Number(pt.total_amount).toFixed(2)}
+                  </span>
+                </div>
+                <div style={{ fontSize: '0.72rem', color: '#92400e', marginTop: '0.2rem', fontFamily: 'monospace' }}>
+                  {(pt.palet_plays || []).map(p => `${p.numbers} (${p.quantity || p.amount}u)`).join(', ')}
+                </div>
               </div>
             ))}
           </div>

@@ -66,29 +66,34 @@ export default function VendorLayout() {
       return store.cart.filter(i => i.isGranjita);
     }
     if (location.pathname === '/vendor/palets') {
-      return store.cart.filter(i => i.isPalet);
+      return store.paletCart;
     }
     if (location.pathname === '/vendor/pos') {
       return store.cart.filter(i => !i.isGranjita && !i.isPalet);
     }
     return store.cart;
-  }, [store.cart, location.pathname]);
+  }, [store.cart, store.paletCart, location.pathname]);
 
   const cartTotalDollar = useMemo(() => {
     return activeCart.reduce((sum, item) => {
-      if (item.isPalet) {
-        return sum + (item.amount * (item.lotteries?.length || 1));
+      if (item.isPalet || location.pathname === '/vendor/palets') {
+        const qty = Math.max(1, Math.floor(item.quantity || item.amount || 1));
+        return sum + (qty * 1.00 * (item.lotteries?.length || 1));
       }
       return sum + (item.amount * (item.lotteries?.length || 1) * store.saleMode);
     }, 0);
-  }, [activeCart, store.saleMode]);
+  }, [activeCart, store.saleMode, location.pathname]);
 
   const hasCart = activeCart.length > 0;
   const isOnPOS = location.pathname === '/vendor/pos' || location.pathname === '/vendor/palets' || location.pathname === '/vendor/granjita';
 
   const handleClearCurrentCart = () => {
     if (window.confirm('¿Vaciar el carrito actual?')) {
-      activeCart.forEach(item => store.removeNumber(item.id));
+      if (location.pathname === '/vendor/palets') {
+        store.clearPaletCart();
+      } else {
+        activeCart.forEach(item => store.removeNumber(item.id));
+      }
     }
   };
 
@@ -108,58 +113,74 @@ export default function VendorLayout() {
     <div className={`flex flex-col h-[100dvh] w-full overflow-hidden ${tc('bg-slate-950 text-white', 'bg-slate-50 text-slate-900')}`}>
       
       {/* HEADER BAR */}
-      <header className={`flex-none ${headerBg} border-b flex items-center justify-between px-3.5 z-20`} style={{ paddingTop: 'max(env(safe-area-inset-top), 40px)', height: 'calc(60px + max(env(safe-area-inset-top), 40px))' }}>
+      <header
+        className={`flex-none ${headerBg} border-b flex items-center justify-between gap-2 z-20`}
+        style={{
+          paddingTop: 'var(--app-safe-top, 0px)',
+          paddingLeft: 'calc(0.875rem + var(--app-safe-left, 0px))',
+          paddingRight: 'calc(0.875rem + var(--app-safe-right, 0px))',
+          minHeight: 'calc(56px + var(--app-safe-top, 0px))',
+        }}
+      >
         
         {/* LADO IZQUIERDO: Menu GO + Botón MODO separado */}
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button onClick={toggleDrawer} className={`flex items-center gap-1.5 p-1 -ml-1 ${headerText} active:bg-slate-100 rounded-lg transition-colors`}>
-            <Menu size={26} />
-            <span className="font-black text-lg tracking-wider">GO</span>
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <button onClick={toggleDrawer} className={`flex items-center gap-1.5 p-1 -ml-1 ${headerText} active:bg-slate-100 rounded-lg transition-colors`} aria-label="Abrir menú">
+            <Menu size={24} />
+            <span className="font-black text-base sm:text-lg tracking-wider">GO</span>
           </button>
 
-          {/* BOTÓN MODO: Limpio, grande y separado para evitar toques accidentales */}
-          <button
-            onClick={() => {
-              const currentRounded = Math.round(store.saleMode * 100);
-              const newMode = currentRounded === 20 ? 0.25 : 0.20;
-              store.setSaleMode(newMode);
-            }}
-            className={`px-2.5 py-1 text-xs font-black tracking-wider border rounded-lg shadow-sm transition-all active:scale-95 whitespace-nowrap ${
-              Math.round(store.saleMode * 100) === 25
-                ? 'bg-purple-900 border-purple-500 text-purple-100'
-                : isDarkMode
-                  ? 'bg-slate-800 border-slate-600 text-teal-400'
-                  : 'bg-blue-50 border-blue-200 text-blue-700 shadow-sm'
-            }`}
-            title="Toca para cambiar modo de venta"
-          >
-            MODO: ${store.saleMode.toFixed(2)}
-          </button>
+          {/* BOTÓN MODO: en PALETS muestra precio fijo $1.00; en Tiempos alterna $0.20 / $0.25 */}
+          {location.pathname === '/vendor/palets' ? (
+            <div className={`px-2 py-1 text-[11px] sm:text-xs font-black tracking-wider border rounded-lg shadow-sm whitespace-nowrap ${
+              isDarkMode ? 'bg-amber-950 border-amber-600 text-amber-300' : 'bg-amber-50 border-amber-300 text-amber-800'
+            }`}>
+              PALETS: $1.00
+            </div>
+          ) : (
+            <button
+              onClick={() => {
+                const currentRounded = Math.round(store.saleMode * 100);
+                const newMode = currentRounded === 20 ? 0.25 : 0.20;
+                store.setSaleMode(newMode);
+              }}
+              className={`px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-black tracking-wider border rounded-lg shadow-sm transition-all active:scale-95 whitespace-nowrap ${
+                Math.round(store.saleMode * 100) === 25
+                  ? 'bg-purple-900 border-purple-500 text-purple-100'
+                  : isDarkMode
+                    ? 'bg-slate-800 border-slate-600 text-teal-400'
+                    : 'bg-blue-50 border-blue-200 text-blue-700 shadow-sm'
+              }`}
+              title="Toca para cambiar modo de venta"
+            >
+              MODO: ${store.saleMode.toFixed(2)}
+            </button>
+          )}
         </div>
 
         {/* CENTRO: MONTO TOTAL GRANDE - solo visible en POS/Palets cuando hay carrito */}
-        <div className="flex items-center justify-center px-1 flex-1">
+        <div className="flex items-center justify-center px-1 flex-1 min-w-0">
           {isOnPOS && hasCart ? (
-            <div className={`flex items-center gap-2 px-4 py-1.5 rounded-lg ${isDarkMode ? 'bg-emerald-950 border-2 border-emerald-600/70' : 'bg-emerald-50 border-2 border-emerald-300 shadow-sm'}`}>
-              <span className={`text-[11px] font-bold uppercase tracking-widest ${isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}`}>TOTAL</span>
-              <span className={`text-3xl font-black font-mono tracking-tight ${isDarkMode ? 'text-emerald-300' : 'text-emerald-700'}`}>${cartTotalDollar.toFixed(2)}</span>
+            <div className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-lg max-w-full ${isDarkMode ? 'bg-emerald-950 border-2 border-emerald-600/70' : 'bg-emerald-50 border-2 border-emerald-300 shadow-sm'}`}>
+              <span className={`hidden sm:inline text-[11px] font-bold uppercase tracking-widest ${isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}`}>TOTAL</span>
+              <span className={`text-xl sm:text-3xl font-black font-mono tracking-tight truncate ${isDarkMode ? 'text-emerald-300' : 'text-emerald-700'}`}>${cartTotalDollar.toFixed(2)}</span>
             </div>
           ) : null}
         </div>
 
         {/* LADO DERECHO: VACIAR CARRITO (solo en POS con carrito) */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           {isOnPOS && hasCart ? (
             <button
               onClick={handleClearCurrentCart}
-              className={`flex items-center gap-1 px-2.5 py-1.5 border transition-colors active:scale-95 text-xs font-bold uppercase tracking-wider ${isDarkMode ? 'text-red-400 active:bg-red-900/40 bg-red-950/70 border-red-700/60' : 'text-red-600 active:bg-red-100 bg-red-50 border-red-200 rounded-lg'}`}
+              className={`flex items-center gap-1 px-2 sm:px-2.5 py-1.5 border rounded-lg transition-colors active:scale-95 text-xs font-bold uppercase tracking-wider ${isDarkMode ? 'text-red-400 active:bg-red-900/40 bg-red-950/70 border-red-700/60' : 'text-red-600 active:bg-red-100 bg-red-50 border-red-200'}`}
               title="Vaciar Carrito"
             >
-              <Trash2 size={16} />
-              <span className="text-[11px] font-black">VACIAR</span>
+              <Trash2 size={15} />
+              <span className="hidden xs:inline sm:inline text-[11px] font-black">VACIAR</span>
             </button>
           ) : (
-            <div className="w-8"></div>
+            <div className="w-6 sm:w-8"></div>
           )}
         </div>
 
@@ -175,28 +196,32 @@ export default function VendorLayout() {
 
       {/* DRAWER PANEL */}
       <div 
-        className={`fixed top-0 left-0 h-full w-[280px] ${drawerBg} border-r z-40 transform transition-transform duration-300 ease-in-out flex flex-col ${
+        className={`fixed top-0 left-0 h-full max-h-[100dvh] w-[min(280px,84vw)] ${drawerBg} border-r z-40 transform transition-transform duration-300 ease-in-out flex flex-col ${
           isDrawerOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
+        style={{ paddingLeft: 'var(--app-safe-left, 0px)' }}
       >
-        <div className={`p-6 flex justify-between items-center border-b ${isDarkMode ? 'border-slate-800' : 'border-gray-200'}`} style={{ paddingTop: 'max(env(safe-area-inset-top), 40px)' }}>
-          <h2 className={`text-xl font-bold tracking-widest ${isDarkMode ? 'text-teal-400' : 'text-teal-600'}`}>MENÚ</h2>
-          <button onClick={closeDrawer} className={`${isDarkMode ? 'text-gray-400 active:text-white' : 'text-gray-500 active:text-gray-900'} p-2`}>
-            <X size={24} />
+        <div
+          className={`flex-none px-5 pb-3.5 flex justify-between items-center border-b ${isDarkMode ? 'border-slate-800' : 'border-gray-200'}`}
+          style={{ paddingTop: 'calc(0.9rem + var(--app-safe-top, 0px))' }}
+        >
+          <h2 className={`text-lg font-bold tracking-widest ${isDarkMode ? 'text-teal-400' : 'text-teal-600'}`}>MENÚ</h2>
+          <button onClick={closeDrawer} className={`${isDarkMode ? 'text-gray-400 active:text-white' : 'text-gray-500 active:text-gray-900'} p-2`} aria-label="Cerrar menú">
+            <X size={22} />
           </button>
         </div>
 
         {/* MODO VENTA - dentro del drawer */}
         {(store.currentUser?.saleModeAccess === 'Ambos' || !store.currentUser?.saleModeAccess) && (
-          <div className={`px-6 py-3 border-b ${isDarkMode ? 'border-slate-800' : 'border-gray-200'}`}>
-            <p className={`text-xs uppercase tracking-wider mb-2 font-bold ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>Modo de Venta</p>
+          <div className={`flex-none px-5 py-2.5 border-b ${isDarkMode ? 'border-slate-800' : 'border-gray-200'}`}>
+            <p className={`text-[11px] uppercase tracking-wider mb-1.5 font-bold ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>Modo de Venta</p>
             <button
               onClick={() => {
                 const currentRounded = Math.round(store.saleMode * 100);
                 const newMode = currentRounded === 20 ? 0.25 : 0.20;
                 store.setSaleMode(newMode);
               }}
-              className={`w-full flex items-center justify-between px-4 py-2.5 rounded-lg font-bold text-sm border transition-colors ${
+              className={`w-full flex items-center justify-between px-3.5 py-2 rounded-lg font-bold text-sm border transition-colors ${
                 Math.round(store.saleMode * 100) === 25
                   ? 'bg-purple-900 border-purple-500 text-purple-200 shadow-[0_0_10px_rgba(168,85,247,0.3)]'
                   : isDarkMode
@@ -212,7 +237,7 @@ export default function VendorLayout() {
           </div>
         )}
 
-        <div className="flex-1 py-4 flex flex-col gap-5 overflow-y-auto no-scrollbar">
+        <div className="flex-1 min-h-0 py-2.5 flex flex-col gap-1.5 overflow-y-auto overscroll-contain touch-pan-y">
           {menuItems.map((item, index) => {
             const isActive = location.pathname === item.path;
             return (
@@ -221,7 +246,7 @@ export default function VendorLayout() {
                 onClick={() => {
                    navigate(item.path);
                 }}
-                className={`w-full flex items-center gap-5 px-6 py-3 rounded-r-full transition-colors border-l-4 ${
+                className={`w-full flex items-center gap-4 px-5 py-2.5 rounded-r-full transition-colors border-l-4 shrink-0 ${
                   isActive 
                     ? isDarkMode 
                       ? 'border-teal-500 bg-teal-900/40 text-teal-300 font-black shadow-lg shadow-teal-900/20' 
@@ -231,8 +256,8 @@ export default function VendorLayout() {
                       : 'border-transparent text-gray-700 active:bg-gray-100'
                 }`}
               >
-                <item.icon size={26} className={isActive ? (isDarkMode ? "text-teal-400" : "text-teal-600") : (isDarkMode ? "text-gray-400" : "text-gray-500")} />
-                <span className={`text-[1.15rem] leading-tight ${isActive ? 'font-black' : 'font-medium'}`}>
+                <item.icon size={22} className={`shrink-0 ${isActive ? (isDarkMode ? "text-teal-400" : "text-teal-600") : (isDarkMode ? "text-gray-400" : "text-gray-500")}`} />
+                <span className={`text-base leading-snug text-left ${isActive ? 'font-black' : 'font-medium'}`}>
                   {item.name}
                 </span>
               </button>
@@ -240,12 +265,15 @@ export default function VendorLayout() {
           })}
         </div>
         
-        {/* FOOTER DEL DRAWER: Tema + Cerrar Sesión */}
-        <div className={`p-4 border-t ${isDarkMode ? 'border-slate-800' : 'border-gray-200'} flex flex-col gap-2`}>
+        {/* FOOTER DEL DRAWER: Tema + Cerrar Sesión (con safe-area inferior para Android 3 botones/gestos) */}
+        <div
+          className={`flex-none p-3.5 border-t ${isDarkMode ? 'border-slate-800' : 'border-gray-200'} flex flex-col gap-2`}
+          style={{ paddingBottom: 'calc(0.9rem + var(--app-safe-bottom, 0px))' }}
+        >
           {/* TOGGLE OSCURO/CLARO */}
           <button
             onClick={() => setIsDarkMode(!isDarkMode)}
-            className={`w-full flex items-center justify-between px-4 py-3 rounded-lg border font-bold text-sm transition-colors ${
+            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg border font-bold text-sm transition-colors ${
               isDarkMode
                 ? 'bg-slate-800 border-slate-700 text-yellow-300 active:bg-slate-700'
                 : 'bg-yellow-50 border-yellow-200 text-yellow-700 active:bg-yellow-100'
@@ -265,15 +293,21 @@ export default function VendorLayout() {
               useStore.getState().logout();
               navigate('/login', { replace: true });
             }}
-            className={`w-full flex items-center justify-center gap-2 p-3 rounded-lg transition-colors font-bold ${isDarkMode ? 'text-red-400 bg-red-950/30 active:bg-red-900/50' : 'text-red-600 bg-red-50 active:bg-red-100 border border-red-200'}`}
+            className={`w-full flex items-center justify-center gap-2 p-2.5 rounded-lg transition-colors font-bold ${isDarkMode ? 'text-red-400 bg-red-950/30 active:bg-red-900/50' : 'text-red-600 bg-red-50 active:bg-red-100 border border-red-200'}`}
           >
-            <LogOut size={20} /> Cerrar Sesión
+            <LogOut size={18} /> Cerrar Sesión
           </button>
         </div>
       </div>
 
       {/* MAIN CONTENT AREA */}
-      <main className={`flex-1 w-full overflow-y-auto relative ${isDarkMode ? 'bg-slate-950 text-slate-100' : 'bg-white text-slate-900'}`}>
+      <main
+        className={`flex-1 min-h-0 w-full overflow-y-auto relative ${isDarkMode ? 'bg-slate-950 text-slate-100' : 'bg-white text-slate-900'}`}
+        style={{
+          paddingLeft: 'var(--app-safe-left, 0px)',
+          paddingRight: 'var(--app-safe-right, 0px)',
+        }}
+      >
         <Outlet />
       </main>
 

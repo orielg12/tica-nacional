@@ -1,26 +1,33 @@
-import { getLocalISODate, getStartOfDayUTC, getEndOfDayUTC } from '../../utils/dateUtils';
+import { getPanamaLocalISODate, getStartOfPanamaDayUTC, getEndOfPanamaDayUTC, formatPanamaTime } from '../../utils/dateUtils';
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../utils/supabase';
 import { Search, RotateCcw, Undo2, Edit3 } from 'lucide-react';
 import { useStore } from '../../store/useStore';
 import TicketDetailsModal from '../../components/TicketDetailsModal';
+import PaletTicketDetailsModal from '../../components/PaletTicketDetailsModal';
 import { isGranjitaLottery } from '../../utils/lotteryRules';
 import { formatAnimalDisplay } from '../../utils/granjitaAnimals';
+import { DEFAULT_PALET_SETTINGS, formatPaletClientDisplay, type PaletSettings, type PaletTicketRecord } from '../../utils/paletRules';
+import { cancelPaletSaleAdmin, fetchPaletSettings, fetchPaletTickets, incrementPaletReprint, revertPaletPayoutAdmin } from '../../services/paletService';
+import { buildPaletTicketPrintText, printPaletText } from '../../utils/paletTicketPrint';
 
 export default function TicketsManager() {
   const store = useStore();
   const navigate = useNavigate();
   const [tickets, setTickets] = useState<any[]>([]);
+  const [paletTickets, setPaletTickets] = useState<PaletTicketRecord[]>([]);
+  const [paletSettings, setPaletSettings] = useState<PaletSettings>(DEFAULT_PALET_SETTINGS);
   const [payoutsMap, setPayoutsMap] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(false);
-  const [filterDate, setFilterDate] = useState(() => getLocalISODate());
+  const [filterDate, setFilterDate] = useState(() => getPanamaLocalISODate());
   const [filterVendor, setFilterVendor] = useState<string>('all');
-  const [filterModality, setFilterModality] = useState<'all' | 'regular' | 'granjita'>('all');
+  const [filterModality, setFilterModality] = useState<'all' | 'regular' | 'granjita' | 'palets'>('all');
   const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'cancelled' | 'paid'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [vendors, setVendors] = useState<string[]>([]);
   const [viewingTicketId, setViewingTicketId] = useState<string | null>(null);
+  const [viewingPaletTicket, setViewingPaletTicket] = useState<PaletTicketRecord | null>(null);
 
   const currentUser = store.currentUser;
   const isSubAdmin = currentUser?.isSubAdmin;
@@ -42,7 +49,7 @@ export default function TicketsManager() {
           if (u.username) vSet.add(u.username);
         });
       
-      let query = supabase.from('tickets').select('vendor_id').gte('created_at', getStartOfDayUTC(filterDate)).lte('created_at', getEndOfDayUTC(filterDate));
+      let query = supabase.from('tickets').select('vendor_id').gte('created_at', getStartOfPanamaDayUTC(filterDate)).lte('created_at', getEndOfPanamaDayUTC(filterDate));
       if (subAdminVendorIds && subAdminVendorIds.length > 0) {
         query = query.in('vendor_id', subAdminVendorIds);
       }
@@ -67,8 +74,8 @@ export default function TicketsManager() {
       let query = supabase
         .from('tickets')
         .select('*, ticket_numbers(draw_id, number_played, amount)')
-        .gte('created_at', getStartOfDayUTC(filterDate))
-        .lte('created_at', getEndOfDayUTC(filterDate))
+        .gte('created_at', getStartOfPanamaDayUTC(filterDate))
+        .lte('created_at', getEndOfPanamaDayUTC(filterDate))
         .eq('is_bank_prize', false)
         .order('created_at', { ascending: false });
         
@@ -78,7 +85,17 @@ export default function TicketsManager() {
          query = query.in('vendor_id', subAdminVendorIds);
       }
 
-      const { data, error } = await query;
+      const [{ data, error }, pTickets, pCfg] = await Promise.all([
+        query,
+        fetchPaletTickets({
+          startDate: filterDate,
+          endDate: filterDate,
+          vendorId: filterVendor !== 'all' ? filterVendor : undefined,
+        }).catch(() => [] as PaletTicketRecord[]),
+        fetchPaletSettings().catch(() => DEFAULT_PALET_SETTINGS),
+      ]);
+      setPaletTickets(pTickets);
+      setPaletSettings(pCfg);
       if (!error && data) {
          setTickets(data);
 
@@ -306,8 +323,61 @@ export default function TicketsManager() {
     }, 50);
   };
 
+  const handleAnularPalet = async (pt: PaletTicketRecord) => {
+    const ref = `#${pt.ticket_number || pt.id.split('-')[0].toUpperCase()}`;
+    const reason = window.prompt(
+      `¿Confirmas anular administrativamente el ticket PALETS ${ref} ($${Number(pt.total_amount).toFixed(2)})?\n\nSe conservará el registro original para auditoría.`,
+      'Anulación administrativa'
+    );
+    if (reason === null) return;
+    try {
+      setLoading(true);
+      await cancelPaletSaleAdmin(pt.id, currentUser?.username || '', currentUser?.password || '', reason);
+      await loadTickets();
+      alert(`Ticket PALETS ${ref} ANULADO correctamente.`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert('Error al anular PALET: ' + msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRevertirPagoPalet = async (pt: PaletTicketRecord) => {
+    const ref = `#${pt.ticket_number || pt.id.split('-')[0].toUpperCase()}`;
+    if (!window.confirm(`¿Confirmas REVERTIR el pago de premio del ticket PALETS ${ref}?`)) return;
+    try {
+      setLoading(true);
+      await revertPaletPayoutAdmin(pt.id, currentUser?.username || '', currentUser?.password || '');
+      await loadTickets();
+      alert(`Pago de premio PALETS ${ref} revertido.`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert('Error revirtiendo pago PALETS: ' + msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePrintPalet = async (pt: PaletTicketRecord) => {
+    try {
+      await incrementPaletReprint(pt.id).catch(() => {});
+      const text = buildPaletTicketPrintText(pt, {
+        ticketHeader: store.ticketHeader,
+        ticketFooter: store.ticketFooter,
+        settings: paletSettings,
+        isReprint: true,
+      });
+      await printPaletText(text);
+      await loadTickets();
+    } catch (e) {
+      console.warn('Error reimprimiendo PALET:', e);
+    }
+  };
+
   // Filter tickets by modality, status and search query
   const filteredTickets = tickets.filter(t => {
+    if (filterModality === 'palets') return false;
     // Modality
     const hasGranjita = t.ticket_numbers?.some((tn: any) => isGranjitaLottery(tn.draw_id));
     if (filterModality === 'granjita' && !hasGranjita) return false;
@@ -386,6 +456,7 @@ export default function TicketsManager() {
             <option value="all">TODAS LAS MODALIDADES</option>
             <option value="regular">🎲 TIEMPOS / TRADICIONAL</option>
             <option value="granjita">🚜 LA GRANJITA</option>
+            <option value="palets">🎯 PALETS ($1.00)</option>
           </select>
         </div>
 
@@ -603,7 +674,123 @@ export default function TicketsManager() {
         </table>
       </div>
       
+      {/* Control Independiente de Tickets PALETS ($1.00 c/u) */}
+      {(filterModality === 'all' || filterModality === 'palets') && paletTickets.length > 0 && (() => {
+        const filteredPalets = paletTickets.filter((pt) => {
+          if (filterStatus === 'cancelled' && pt.status !== 'cancelled') return false;
+          if (filterStatus === 'active' && pt.status === 'cancelled') return false;
+          if (filterStatus === 'paid' && pt.status !== 'paid') return false;
+          if (searchQuery.trim()) {
+            const q = searchQuery.trim().toLowerCase();
+            const matchId = pt.id.toLowerCase().includes(q) || String(pt.ticket_number || '').includes(q);
+            const matchClient = (pt.client_name || '').toLowerCase().includes(q);
+            const matchVendor = (pt.vendor_id || '').toLowerCase().includes(q);
+            const matchCombos = (pt.palet_plays || []).some((p) => p.numbers.toLowerCase().includes(q));
+            if (!matchId && !matchClient && !matchVendor && !matchCombos) return false;
+          }
+          return true;
+        });
+
+        const validPalets = filteredPalets.filter((p) => p.status !== 'cancelled' && !p.is_simulation);
+        const totalPaletSales = validPalets.reduce((s, p) => s + Number(p.total_amount || 0), 0);
+
+        return (
+          <div style={{ marginTop: '2rem', background: 'white', borderRadius: '12px', overflowX: 'auto', boxShadow: '0 4px 10px rgba(0,0,0,0.04)', border: '1px solid #fcd34d' }}>
+            <div style={{ padding: '1rem 1.25rem', background: '#fffbeb', borderBottom: '1px solid #fde68a', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <div>
+                <h3 style={{ margin: 0, color: '#92400e', fontSize: '1.05rem', fontWeight: 800 }}>
+                  🎯 Control Independiente de Tickets PALETS ($1.00 c/u)
+                </h3>
+                <span style={{ fontSize: '0.78rem', color: '#78350f' }}>
+                  {validPalets.length} válidos (${totalPaletSales.toFixed(2)}) · {filteredPalets.length - validPalets.length} anulados/simulación
+                </span>
+              </div>
+            </div>
+            <table style={{ width: '100%', minWidth: '850px', borderCollapse: 'collapse', textAlign: 'left' }}>
+              <thead style={{ background: '#f8fafc', color: '#475569', fontSize: '0.75rem', textTransform: 'uppercase' }}>
+                <tr>
+                  <th style={{ padding: '0.85rem', borderBottom: '2px solid #e2e8f0' }}>Hora (PA)</th>
+                  <th style={{ padding: '0.85rem', borderBottom: '2px solid #e2e8f0' }}>Ticket PALET</th>
+                  <th style={{ padding: '0.85rem', borderBottom: '2px solid #e2e8f0' }}>Vendedor</th>
+                  <th style={{ padding: '0.85rem', borderBottom: '2px solid #e2e8f0' }}>Cliente</th>
+                  <th style={{ padding: '0.85rem', borderBottom: '2px solid #e2e8f0', textAlign: 'right' }}>Monto</th>
+                  <th style={{ padding: '0.85rem', borderBottom: '2px solid #e2e8f0' }}>Combinaciones</th>
+                  <th style={{ padding: '0.85rem', borderBottom: '2px solid #e2e8f0', textAlign: 'center' }}>Estado</th>
+                  <th style={{ padding: '0.85rem', borderBottom: '2px solid #e2e8f0', textAlign: 'center' }}>Acciones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredPalets.length === 0 ? (
+                  <tr><td colSpan={8} style={{ textAlign: 'center', padding: '1.5rem', color: '#94a3b8' }}>Sin tickets PALETS para el filtro actual.</td></tr>
+                ) : filteredPalets.map((pt) => {
+                  const isCancelled = pt.status === 'cancelled';
+                  const isPaid = pt.status === 'paid';
+                  const clientDisplay = formatPaletClientDisplay(pt.client_name, pt.client_identifier, pt.id, pt.ticket_number);
+                  return (
+                    <tr key={pt.id} style={{ borderBottom: '1px solid #f1f5f9', background: isCancelled ? '#fef2f2' : isPaid ? '#f0fdf4' : 'white', opacity: isCancelled ? 0.85 : 1 }}>
+                      <td style={{ padding: '0.85rem', fontSize: '0.85rem' }}>{formatPanamaTime(pt.created_at, false)}</td>
+                      <td style={{ padding: '0.85rem', fontFamily: 'monospace', fontWeight: 800, color: '#b45309' }}>
+                        #{pt.ticket_number || pt.id.split('-')[0].toUpperCase()}
+                        <div style={{ fontSize: '0.7rem', color: '#64748b', fontFamily: 'sans-serif' }}>{pt.draw_name || pt.draw_id}</div>
+                      </td>
+                      <td style={{ padding: '0.85rem', fontWeight: 700, textTransform: 'uppercase', fontSize: '0.82rem' }}>{pt.vendor_id}</td>
+                      <td style={{ padding: '0.85rem', fontSize: '0.82rem', color: '#475569' }}>{clientDisplay}</td>
+                      <td style={{ padding: '0.85rem', textAlign: 'right', fontWeight: 800, color: isCancelled ? '#dc2626' : '#15803d' }}>
+                        ${Number(pt.total_amount).toFixed(2)}
+                      </td>
+                      <td style={{ padding: '0.85rem', fontFamily: 'monospace', fontWeight: 700, fontSize: '0.82rem', color: '#92400e' }}>
+                        {(pt.palet_plays || []).map((p) => `${p.numbers} (${p.quantity || p.amount}u)`).join(', ')}
+                      </td>
+                      <td style={{ padding: '0.85rem', textAlign: 'center' }}>
+                        {isCancelled ? (
+                          <span style={{ background: '#fee2e2', color: '#dc2626', padding: '0.2rem 0.55rem', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800 }}>ANULADO</span>
+                        ) : isPaid ? (
+                          <div>
+                            <span style={{ background: '#dcfce7', color: '#15803d', padding: '0.2rem 0.55rem', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800 }}>PAGADO</span>
+                            {pt.palet_payout && <div style={{ fontSize: '0.7rem', color: '#166534', fontWeight: 700 }}>${Number(pt.palet_payout.amount).toFixed(2)}</div>}
+                          </div>
+                        ) : (
+                          <span style={{ background: '#fef3c7', color: '#92400e', padding: '0.2rem 0.55rem', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800 }}>VÁLIDO</span>
+                        )}
+                      </td>
+                      <td style={{ padding: '0.85rem', textAlign: 'center' }}>
+                        <div style={{ display: 'flex', gap: '0.35rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+                          <button onClick={() => setViewingPaletTicket(pt)} style={{ background: '#f8fafc', border: '1px solid #cbd5e1', color: '#475569', padding: '0.3rem 0.55rem', borderRadius: '6px', fontSize: '0.72rem', cursor: 'pointer', fontWeight: 'bold' }}>
+                            DETALLES
+                          </button>
+                          <button onClick={() => handlePrintPalet(pt)} style={{ background: '#eff6ff', border: '1px solid #bfdbfe', color: '#2563eb', padding: '0.3rem 0.55rem', borderRadius: '6px', fontSize: '0.72rem', cursor: 'pointer', fontWeight: 'bold' }}>
+                            RE-IMPRIMIR
+                          </button>
+                          {isPaid && (
+                            <button onClick={() => handleRevertirPagoPalet(pt)} style={{ background: '#fff7ed', border: '1px solid #fdba74', color: '#c2410c', padding: '0.3rem 0.55rem', borderRadius: '6px', fontSize: '0.72rem', cursor: 'pointer', fontWeight: 800 }}>
+                              REVERTIR PAGO
+                            </button>
+                          )}
+                          {!isCancelled && !isPaid && (
+                            <button onClick={() => handleAnularPalet(pt)} style={{ background: '#fee2e2', border: '1px solid #fca5a5', color: '#dc2626', padding: '0.3rem 0.55rem', borderRadius: '6px', fontSize: '0.72rem', cursor: 'pointer', fontWeight: 800 }}>
+                              ANULAR
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        );
+      })()}
+
       {viewingTicketId && <TicketDetailsModal ticketId={viewingTicketId} onClose={() => setViewingTicketId(null)} />}
+      {viewingPaletTicket && (
+        <PaletTicketDetailsModal
+          ticket={viewingPaletTicket}
+          settings={paletSettings}
+          onClose={() => setViewingPaletTicket(null)}
+          onUpdated={loadTickets}
+        />
+      )}
     </div>
   );
 }

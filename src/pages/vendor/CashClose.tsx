@@ -1,11 +1,13 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../../utils/supabase';
 import { useStore } from '../../store/useStore';
-import { getLocalISODate, getStartOfDayUTC, getEndOfDayUTC } from '../../utils/dateUtils';
+import { getPanamaLocalISODate, getStartOfPanamaDayUTC, getEndOfPanamaDayUTC } from '../../utils/dateUtils';
 import { isGranjitaLottery } from '../../utils/lotteryRules';
 import { Printer, Calendar, Banknote } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { BluetoothSerial } from '@e-is/capacitor-bluetooth-serial';
+import { fetchPaletPayoutsScoped, fetchPaletSettings, fetchPaletTickets } from '../../services/paletService';
+import { DEFAULT_PALET_SETTINGS, type PaletTicketRecord } from '../../utils/paletRules';
 
 export default function CashClose() {
   const store = useStore();
@@ -26,9 +28,15 @@ export default function CashClose() {
   const [ticketsGranjita, setTicketsGranjita] = useState(0);
   const [payoutsGranjita, setPayoutsGranjita] = useState(0);
   const [payoutsTraditional, setPayoutsTraditional] = useState(0);
+  // Palets state (independiente)
+  const [paletSales, setPaletSales] = useState(0);
+  const [paletTicketsCount, setPaletTicketsCount] = useState(0);
+  const [paletUnitsCount, setPaletUnitsCount] = useState(0);
+  const [paletPayouts, setPaletPayouts] = useState(0);
+  const [paletCommissionPct, setPaletCommissionPct] = useState(0);
   
   const commissionPerc = store.currentUser?.commission || 0;
-  const targetDate = getLocalISODate();
+  const targetDate = getPanamaLocalISODate();
 
   const fetchCloseData = async () => {
     setLoading(true);
@@ -40,8 +48,8 @@ export default function CashClose() {
         .from('tickets')
         .select('id, total_amount, status, created_at, ticket_numbers(amount, draw_id)')
         .eq('vendor_id', vendorId)
-        .gte('created_at', getStartOfDayUTC(targetDate))
-        .lte('created_at', getEndOfDayUTC(targetDate));
+        .gte('created_at', getStartOfPanamaDayUTC(targetDate))
+        .lte('created_at', getEndOfPanamaDayUTC(targetDate));
 
       let salesCalc = 0;
       let s020 = 0;
@@ -56,8 +64,8 @@ export default function CashClose() {
 
       if (!tErr && tickets) {
         tickets.forEach(t => {
-           // Enforce strict local date match to prevent UTC boundary shifts
-           const ticketDate = t.created_at ? getLocalISODate(new Date(t.created_at)) : null;
+           // Enforce strict Panama date match
+           const ticketDate = t.created_at ? getPanamaLocalISODate(new Date(t.created_at)) : null;
            if (ticketDate && ticketDate !== targetDate) return;
 
            if (t.status !== 'cancelled') {
@@ -136,6 +144,39 @@ export default function CashClose() {
       setPayoutsGranjita(pGranjita);
       setPayoutsTraditional(pTrad);
 
+      // 3. Fetch PALETS independientes del día ($1.00 por combinación) y premios PALETS pagados
+      const [paletRows, pSettings, paletPayRows] = await Promise.all([
+        fetchPaletTickets({
+          startDate: targetDate,
+          endDate: targetDate,
+          vendorId,
+        }).catch(() => [] as PaletTicketRecord[]),
+        fetchPaletSettings().catch(() => DEFAULT_PALET_SETTINGS),
+        fetchPaletPayoutsScoped({
+          startDate: targetDate,
+          endDate: targetDate,
+          paidBy: vendorId,
+        }).catch(() => []),
+      ]);
+
+      let pSales = 0;
+      let pTks = 0;
+      let pUnits = 0;
+      paletRows.forEach((pt) => {
+        if (pt.status === 'cancelled' || pt.is_simulation) return;
+        pTks += 1;
+        const plays = pt.palet_plays || [];
+        const units = plays.reduce((sum, pl) => sum + Math.max(1, Math.floor(Number(pl.quantity) || Number(pl.amount) || 1)), 0);
+        pUnits += units;
+        pSales += units * 1.00;
+      });
+      const pPaid = paletPayRows.reduce((sum, po) => sum + (Number(po.amount) || 0), 0);
+      setPaletSales(pSales);
+      setPaletTicketsCount(pTks);
+      setPaletUnitsCount(pUnits);
+      setPaletPayouts(pPaid);
+      setPaletCommissionPct(pSettings.vendorCommissionPct ?? 0);
+
     } catch (e) {
       console.error(e);
     } finally {
@@ -150,7 +191,11 @@ export default function CashClose() {
 
   const totalCommission = totalSales * (commissionPerc / 100);
   const totalNet = totalSales - totalCommission - totalPayouts;
+  const paletCommission = paletSales * (paletCommissionPct / 100);
+  const paletNet = paletSales - paletCommission - paletPayouts;
+  const grandTotalNet = totalNet + paletNet;
   const hasGranjita = salesGranjita > 0;
+  const hasPalets = paletSales > 0 || paletPayouts > 0;
 
   const handlePrintZ = async () => {
      const granjitaSection = hasGranjita ? `
@@ -159,21 +204,31 @@ DESGLOSE TRADICIONAL vs GRANJITA:
 Trad. (${tickets020 + tickets025 - ticketsGranjita} tks):  $${salesTraditional.toFixed(2)}
 La Granjita (${ticketsGranjita} tks): $${salesGranjita.toFixed(2)}` : '';
 
+     const paletSection = hasPalets ? `
+--------------------------------
+CIERRE INDEPENDIENTE PALETS:
+Tickets PALETS: ${paletTicketsCount} (${paletUnitsCount} u. x $1.00)
+Venta PALETS:   $${paletSales.toFixed(2)}
+Comision PALETS (${paletCommissionPct}%): -$${paletCommission.toFixed(2)}
+Premios PALETS: -$${paletPayouts.toFixed(2)}
+SUBTOTAL PALETS: $${paletNet.toFixed(2)}` : '';
+
      const text = `${store.ticketHeader}
 --------------------------------
 CIERRE DE CAJA "Z"
-Fecha: ${targetDate}
+Fecha (Panamá): ${targetDate}
 Cajero: ${store.currentUser?.name || store.currentUser?.username || 'Vendedor'}
 --------------------------------
-DESGLOSE POR MODALIDAD:
+MODALIDAD TRADICIONAL:
 Venta $0.20 (${tickets020} tks):  $${sales020.toFixed(2)}
 Venta $0.25 (${tickets025} tks):  $${sales025.toFixed(2)}${granjitaSection}
---------------------------------
-TOTAL VENTA BRUTA:  $${totalSales.toFixed(2)}
+Subtotal Trad.:     $${totalSales.toFixed(2)}
 Comision (${commissionPerc}%):   -$${totalCommission.toFixed(2)}
 Premios Pagados:   -$${totalPayouts.toFixed(2)}
+SUBTOTAL TRAD. NETO: $${totalNet.toFixed(2)}${paletSection}
 --------------------------------
-NETO A ENTREGAR:    $${totalNet.toFixed(2)}
+TOTAL GENERAL EFECTIVO A ENTREGAR:
+$${grandTotalNet.toFixed(2)}
 --------------------------------
 REPORTE OFICIAL DEL TURNO
 ${store.ticketFooter}
@@ -212,8 +267,11 @@ ${store.ticketFooter}
   }
 
   return (
-    <div className="flex flex-col h-full w-full overflow-y-auto no-scrollbar" style={{ padding: 'var(--spacing-md)' }}>
-      <header style={{ marginBottom: 'var(--spacing-md)', paddingLeft: '3rem' }}>
+    <div
+      className="flex flex-col h-full min-h-0 w-full overflow-y-auto no-scrollbar"
+      style={{ padding: 'var(--spacing-md)', paddingBottom: 'calc(4rem + var(--app-safe-bottom, 0px))' }}
+    >
+      <header style={{ marginBottom: 'var(--spacing-md)' }}>
          <h2 className="text-active">Cierre de Caja "Z"</h2>
          <span className="text-secondary" style={{ fontSize: '0.9rem' }}>Cuadre financiero del turno</span>
       </header>
@@ -276,37 +334,70 @@ ${store.ticketFooter}
                </div>
             )}
 
-            {/* Total Venta Consolidada (Junto) */}
+            {/* Sección PALETS (Independiente, $1.00 c/u) */}
+            {hasPalets && (
+               <div className="bg-amber-950/40 border border-amber-700/60 rounded-xl p-3 flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between">
+                     <span className="text-[11px] font-bold text-amber-400 uppercase tracking-wide">🎯 Subtotal PALETS ($1.00 c/u)</span>
+                     <span className="text-[10px] bg-amber-900/60 text-amber-200 px-1.5 py-0.5 rounded font-mono font-semibold">
+                       {paletTicketsCount} tks · {paletUnitsCount} u.
+                     </span>
+                  </div>
+                  <div className="flex justify-between text-xs text-amber-100">
+                    <span>Venta Bruta PALETS:</span>
+                    <strong className="font-mono">${paletSales.toFixed(2)}</strong>
+                  </div>
+                  <div className="flex justify-between text-xs text-yellow-400">
+                    <span>Comisión PALETS ({paletCommissionPct}%):</span>
+                    <strong className="font-mono">-${paletCommission.toFixed(2)}</strong>
+                  </div>
+                  <div className="flex justify-between text-xs text-red-400">
+                    <span>Premios PALETS Pagados:</span>
+                    <strong className="font-mono">-${paletPayouts.toFixed(2)}</strong>
+                  </div>
+                  <div className="flex justify-between text-sm border-t border-amber-800/50 pt-1 font-black text-amber-300">
+                    <span>Neto PALETS:</span>
+                    <span className="font-mono">${paletNet.toFixed(2)}</span>
+                  </div>
+               </div>
+            )}
+
+            {/* Subtotal Tradicional */}
             <div className="bg-slate-800/60 border border-slate-700/60 p-4 rounded-xl flex flex-col gap-2.5">
                <div className="flex justify-between items-center">
-                  <span className="text-gray-200 font-bold text-sm">Total Venta Bruta (0.20 + 0.25):</span>
+                  <span className="text-gray-200 font-bold text-sm">Subtotal Tradicional ($0.20 + $0.25):</span>
                   <span className="text-white font-black text-xl">${totalSales.toFixed(2)}</span>
                </div>
 
                <div className="flex justify-between items-center text-sm border-t border-slate-700/50 pt-2">
                   <span className="text-gray-300 flex flex-col">
-                    <span>Comisión Retenida:</span>
-                    <span className="text-[11px] text-yellow-500 font-medium">{commissionPerc}% del total</span>
+                    <span>Comisión Tradicional:</span>
+                    <span className="text-[11px] text-yellow-500 font-medium">{commissionPerc}% del subtotal</span>
                   </span>
                   <span className="text-yellow-500 font-bold text-base">-${totalCommission.toFixed(2)}</span>
                </div>
 
                <div className="flex justify-between items-center text-sm border-t border-slate-700/50 pt-2">
-                  <span className="text-gray-300">Premios Pagados:</span>
+                  <span className="text-gray-300">Premios Tradicionales Pagados:</span>
                   <span className="text-red-400 font-bold text-base">-${totalPayouts.toFixed(2)}</span>
+               </div>
+
+               <div className="flex justify-between items-center text-sm border-t border-slate-700/50 pt-2 font-black">
+                  <span className="text-sky-300">Neto Tradicional:</span>
+                  <span className="text-sky-300 text-base">${totalNet.toFixed(2)}</span>
                </div>
             </div>
          </div>
 
          <div className="mt-6 border-t-[3px] border-dashed border-slate-700 pt-6">
             <div className="flex flex-col items-center justify-center bg-teal-900/20 py-6 rounded-xl border border-teal-800/50">
-               <span className="text-gray-400 uppercase tracking-widest text-xs font-bold mb-2">Efectivo Físico a Entregar</span>
+               <span className="text-gray-400 uppercase tracking-widest text-xs font-bold mb-2">Total General Efectivo Físico a Entregar</span>
                <span className="text-5xl font-black text-teal-400 drop-shadow-md">
-                 ${Math.max(0, totalNet).toFixed(2)}
+                 ${Math.max(0, grandTotalNet).toFixed(2)}
                </span>
-               {totalNet < 0 && (
+               {grandTotalNet < 0 && (
                  <span className="text-red-400 text-xs mt-2 font-bold bg-red-900/30 px-3 py-1 rounded-full">
-                   (La banca te debe a ti: $${Math.abs(totalNet).toFixed(2)})
+                   (La banca te debe a ti: $${Math.abs(grandTotalNet).toFixed(2)})
                  </span>
                )}
             </div>

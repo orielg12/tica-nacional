@@ -40,7 +40,13 @@ export default function AdminLogin() {
   };
 
   return (
-    <div className="flex flex-col h-[100dvh] w-full bg-[#17233D] justify-center items-center text-white pb-10 font-sans">
+    <div
+      className="flex flex-col min-h-[100dvh] h-full w-full bg-[#17233D] justify-center items-center text-white overflow-y-auto px-4 font-sans"
+      style={{
+        paddingTop: 'calc(1.5rem + var(--app-safe-top, 0px))',
+        paddingBottom: 'calc(2.5rem + var(--app-safe-bottom, 0px))',
+      }}
+    >
       
       <div className="mb-8 text-center flex flex-col items-center">
          <div className="w-16 h-16 bg-[#3399ff] rounded-2xl flex items-center justify-center mb-4 shadow-[0_4px_20px_rgba(51,153,255,0.4)]">

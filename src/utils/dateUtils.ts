@@ -65,3 +65,36 @@ export function getEndOfPanamaDayUTC(dateStr: string): string {
   const end = new Date(start.getTime() + 24 * 60 * 60 * 1000 - 1);
   return end.toISOString();
 }
+
+export function formatPanamaTime(dateParam?: Date | string, includeSeconds = true): string {
+  const d = dateParam ? new Date(dateParam) : new Date();
+  if (Number.isNaN(d.getTime())) return includeSeconds ? '00:00:00' : '00:00';
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'America/Panama',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      ...(includeSeconds ? { second: '2-digit' } : {}),
+    }).format(d);
+  } catch {
+    const panamaDate = new Date(d.getTime() - 5 * 60 * 60 * 1000);
+    return panamaDate.toISOString().slice(11, includeSeconds ? 19 : 16);
+  }
+}
+
+export function formatPanamaDateTime(dateParam?: Date | string): string {
+  const d = dateParam ? new Date(dateParam) : new Date();
+  if (Number.isNaN(d.getTime())) return '';
+  return `${getPanamaLocalISODate(d)} ${formatPanamaTime(d, true)}`;
+}
+
+export function getPanamaNowParts(): { dateStr: string; hour: number; minute: number; totalMinutes: number } {
+  const now = new Date();
+  const dateStr = getPanamaLocalISODate(now);
+  const timeStr = formatPanamaTime(now, false);
+  const [hStr, mStr] = timeStr.split(':');
+  const hour = parseInt(hStr || '0', 10) || 0;
+  const minute = parseInt(mStr || '0', 10) || 0;
+  return { dateStr, hour, minute, totalMinutes: hour * 60 + minute };
+}

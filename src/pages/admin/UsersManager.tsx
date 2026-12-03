@@ -1,4 +1,4 @@
-﻿import { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { PlusCircle, Search, Edit2, Trash2 } from 'lucide-react';
 import { useStore } from '../../store/useStore';
 
@@ -41,6 +41,7 @@ export default function UsersManager() {
     allowPalet: true,
     allowGranjita: true,
     allowManageLotteries: false,
+    allowPaletAdmin: false,
     parentAdminId: 'none'
   });
 
@@ -57,6 +58,7 @@ export default function UsersManager() {
       allowPalet: true, 
       allowGranjita: true,
       allowManageLotteries: false,
+      allowPaletAdmin: false,
       parentAdminId: isSuperAdmin ? 'none' : currentUsername
     });
     setIsModalOpen(true);
@@ -77,6 +79,7 @@ export default function UsersManager() {
        allowPalet: user.allowPalet !== false,
        allowGranjita: user.allowGranjita !== false,
        allowManageLotteries: user.allowManageLotteries === true,
+       allowPaletAdmin: user.allowPaletAdmin === true,
        parentAdminId: user.parentAdminId || 'none'
     });
     setIsModalOpen(true);
@@ -105,7 +108,8 @@ export default function UsersManager() {
          formData.allowGranjita,
          isSubAdminToSave,
          parentToSave,
-         formData.allowManageLotteries
+         formData.allowManageLotteries,
+         isSubAdminToSave ? formData.allowPaletAdmin : false
        );
        if (!success) alert("Error al guardar el usuario en Supabase.");
     } else {
@@ -115,6 +119,7 @@ export default function UsersManager() {
          isSubAdmin: isSubAdminToSave,
          parentAdminId: parentToSave,
          allowManageLotteries: isSubAdminToSave ? formData.allowManageLotteries : false,
+         allowPaletAdmin: isSubAdminToSave ? formData.allowPaletAdmin : false,
          commission: parseInt(formData.commission, 10) || 0,
          status: formData.status,
          username: formData.username.trim(),
@@ -382,15 +387,26 @@ export default function UsersManager() {
                      </>
                    )}
                    {formData.roleType === 'Sub-Administrador' && isSuperAdmin && (
-                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.5rem 0' }}>
-                       <div>
-                         <div style={{ fontWeight: 'bold', fontSize: '0.85rem', color: '#0369a1' }}>📅 Gestionar Sorteos</div>
-                         <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Sub-Admin puede crear y editar loterías</div>
+                     <>
+                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.5rem 0', borderBottom: '1px dashed #e2e8f0' }}>
+                         <div>
+                           <div style={{ fontWeight: 'bold', fontSize: '0.85rem', color: '#0369a1' }}>📅 Gestionar Sorteos</div>
+                           <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Sub-Admin puede crear y editar loterías</div>
+                         </div>
+                         <div onClick={() => setFormData({...formData, allowManageLotteries: !formData.allowManageLotteries})} style={{ width: '46px', height: '24px', borderRadius: '12px', position: 'relative', flexShrink: 0, cursor: 'pointer', backgroundColor: formData.allowManageLotteries ? '#3b82f6' : '#cbd5e1', transition: 'background-color 0.2s' }}>
+                           <div style={{ position: 'absolute', top: '2px', width: '20px', height: '20px', borderRadius: '50%', backgroundColor: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,0.25)', transition: 'left 0.2s', left: formData.allowManageLotteries ? '24px' : '2px' }} />
+                         </div>
                        </div>
-                       <div onClick={() => setFormData({...formData, allowManageLotteries: !formData.allowManageLotteries})} style={{ width: '46px', height: '24px', borderRadius: '12px', position: 'relative', flexShrink: 0, cursor: 'pointer', backgroundColor: formData.allowManageLotteries ? '#3b82f6' : '#cbd5e1', transition: 'background-color 0.2s' }}>
-                         <div style={{ position: 'absolute', top: '2px', width: '20px', height: '20px', borderRadius: '50%', backgroundColor: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,0.25)', transition: 'left 0.2s', left: formData.allowManageLotteries ? '24px' : '2px' }} />
+                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.5rem 0' }}>
+                         <div>
+                           <div style={{ fontWeight: 'bold', fontSize: '0.85rem', color: '#b45309' }}>🎯 Administrar Módulo PALETS</div>
+                           <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Autorización expresa para configuración global PALETS</div>
+                         </div>
+                         <div onClick={() => setFormData({...formData, allowPaletAdmin: !formData.allowPaletAdmin})} style={{ width: '46px', height: '24px', borderRadius: '12px', position: 'relative', flexShrink: 0, cursor: 'pointer', backgroundColor: formData.allowPaletAdmin ? '#f59e0b' : '#cbd5e1', transition: 'background-color 0.2s' }}>
+                           <div style={{ position: 'absolute', top: '2px', width: '20px', height: '20px', borderRadius: '50%', backgroundColor: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,0.25)', transition: 'left 0.2s', left: formData.allowPaletAdmin ? '24px' : '2px' }} />
+                         </div>
                        </div>
-                     </div>
+                     </>
                    )}
                  </div>
 

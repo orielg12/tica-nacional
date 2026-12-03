@@ -12,6 +12,8 @@ export interface CartItem {
   isGranjita?: boolean;
   num1?: string;
   num2?: string;
+  quantity?: number;
+  unitPrice?: number;
 }
 
 export interface Ticket {
@@ -38,6 +40,7 @@ export interface User {
   isSubAdmin?: boolean;
   parentAdminId?: string;
   allowManageLotteries?: boolean;
+  allowPaletAdmin?: boolean;
   commission: number;
   status: 'Activo' | 'Inactivo';
   username: string;
@@ -49,12 +52,14 @@ export interface User {
 
 interface State {
   cart: CartItem[];
+  paletCart: CartItem[];
   tickets: Ticket[];
   results: Result[];
   users: User[];
   lotteriesMaster: LotteryConfig[];
   globalRiskLimit: number;
   selectedLotteries: LotteryConfig[];
+  selectedPaletLotteries: LotteryConfig[];
   currentUser: User | null;
   
   ticketHeader: string;
@@ -81,13 +86,19 @@ interface State {
   addNumber: (num: string, amount: number, isGranjita?: boolean) => void;
   addPaletPlay: (num1: string, num2: string, amount: number) => void;
   removeNumber: (id: string) => void;
+  removePaletPlay: (id: string) => void;
+  removePaletLotteryFromCart: (drawId: string) => void;
   updateNumber: (id: string, newNumber: string, newAmount: number) => void;
   clearCart: () => void;
+  clearPaletCart: () => void;
   
   toggleLottery: (lottery: LotteryConfig) => void;
   clearLotteries: () => void;
+  togglePaletLottery: (lottery: LotteryConfig) => void;
+  clearPaletLotteries: () => void;
   
   getCartTotal: () => number;
+  getPaletCartTotal: () => number;
 
   addTicket: (ticket: Ticket) => void;
   updateTicketStatus: (id: string, status: 'active' | 'cancelled' | 'paid') => void;
@@ -96,7 +107,7 @@ interface State {
   fetchUsers: () => Promise<void>;
   addUser: (user: Omit<User, 'id'>) => Promise<boolean>;
   deleteUser: (id: string | number) => Promise<boolean>;
-  editUser: (id: string | number, newName: string, newCommission: number, newStatus: 'Activo' | 'Inactivo', newUsername: string, newPassword?: string, newSaleModeAccess?: '0.20' | '0.25' | 'Ambos', allowPalet?: boolean, allowGranjita?: boolean, isSubAdmin?: boolean, parentAdminId?: string, allowManageLotteries?: boolean) => Promise<boolean>;
+  editUser: (id: string | number, newName: string, newCommission: number, newStatus: 'Activo' | 'Inactivo', newUsername: string, newPassword?: string, newSaleModeAccess?: '0.20' | '0.25' | 'Ambos', allowPalet?: boolean, allowGranjita?: boolean, isSubAdmin?: boolean, parentAdminId?: string, allowManageLotteries?: boolean, allowPaletAdmin?: boolean) => Promise<boolean>;
   
   fetchLotteries: () => Promise<void>;
   toggleMasterLottery: (id: string) => Promise<void>;
@@ -115,6 +126,7 @@ export const useStore = create<State>()(
   persist(
     (set, get) => ({
       cart: [],
+      paletCart: [],
       tickets: [],
       results: [],
       users: [
@@ -125,6 +137,7 @@ export const useStore = create<State>()(
       lotteriesMaster: [...LOTTERY_SCHEDULE],
       globalRiskLimit: 100,
       selectedLotteries: [],
+      selectedPaletLotteries: [],
       currentUser: null,
       
       ticketHeader: 'GO',
@@ -173,23 +186,41 @@ export const useStore = create<State>()(
         set((state) => ({ cart: [...state.cart, newItem] }));
       },
       
-      addPaletPlay: (num1, num2, amount) => {
+      addPaletPlay: (num1, num2, quantity) => {
         const n1 = num1.padStart(2, '0');
         const n2 = num2.padStart(2, '0');
+        const qty = Math.max(1, Math.floor(Number(quantity) || 1));
+        const unitPrice = 1.00;
         const newItem: CartItem = {
-          id: Math.random().toString(36).substring(7),
+          id: `${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 7)}`,
           number: `${n1}-${n2}`,
-          amount,
-          lotteries: get().selectedLotteries,
+          amount: Number((qty * unitPrice).toFixed(2)),
+          quantity: qty,
+          unitPrice,
+          lotteries: [...get().selectedPaletLotteries],
           isPalet: true,
           num1: n1,
           num2: n2
         };
-        set((state) => ({ cart: [...state.cart, newItem] }));
+        set((state) => ({ paletCart: [...state.paletCart, newItem] }));
       },
       
       removeNumber: (id) => set((state) => ({
         cart: state.cart.filter((item) => item.id !== id)
+      })),
+
+      removePaletPlay: (id) => set((state) => ({
+        paletCart: state.paletCart.filter((item) => item.id !== id)
+      })),
+
+      removePaletLotteryFromCart: (drawId) => set((state) => ({
+        paletCart: state.paletCart
+          .map((item) => ({
+            ...item,
+            lotteries: (item.lotteries || []).filter((l) => l.id !== drawId),
+          }))
+          .filter((item) => (item.lotteries || []).length > 0),
+        selectedPaletLotteries: state.selectedPaletLotteries.filter((l) => l.id !== drawId),
       })),
       
       updateNumber: (id, newNumber, newAmount) => set((state) => ({
@@ -199,6 +230,7 @@ export const useStore = create<State>()(
       })),
       
       clearCart: () => set({ cart: [] }),
+      clearPaletCart: () => set({ paletCart: [] }),
       
       toggleLottery: (lottery) => set((state) => {
         const isSelected = state.selectedLotteries.some(l => l.id === lottery.id);
@@ -209,10 +241,28 @@ export const useStore = create<State>()(
       }),
       
       clearLotteries: () => set({ selectedLotteries: [] }),
+
+      togglePaletLottery: (lottery) => set((state) => {
+        const isSelected = state.selectedPaletLotteries.some(l => l.id === lottery.id);
+        if (isSelected) {
+          return { selectedPaletLotteries: state.selectedPaletLotteries.filter(l => l.id !== lottery.id) };
+        }
+        return { selectedPaletLotteries: [...state.selectedPaletLotteries, lottery] };
+      }),
+
+      clearPaletLotteries: () => set({ selectedPaletLotteries: [] }),
       
       getCartTotal: () => {
-        const cart = get().cart;
+        const cart = get().cart.filter(item => !item.isPalet);
         return cart.reduce((total, item) => total + (item.amount * item.lotteries.length), 0);
+      },
+
+      getPaletCartTotal: () => {
+        const paletCart = get().paletCart;
+        return paletCart.reduce((total, item) => {
+          const qty = Math.max(1, Math.floor(item.quantity || item.amount || 1));
+          return total + (qty * 1.00 * (item.lotteries?.length || 1));
+        }, 0);
       },
 
       addTicket: (ticket) => set((state) => ({ tickets: [ticket, ...state.tickets] })),
@@ -248,6 +298,7 @@ export const useStore = create<State>()(
                // Lottery permission
                const lotteryPart = parts.find((p: string) => p === 'lotteries_on' || p === 'lotteries_off');
                const allowManageLotteries = lotteryPart ? lotteryPart === 'lotteries_on' : (d.role === 'admin' && !isSubAdmin);
+               const allowPaletAdmin = (d.role === 'admin' && !isSubAdmin) || parts.includes('palet_admin_on');
 
                return {
                   id: d.id,
@@ -258,6 +309,7 @@ export const useStore = create<State>()(
                   isSubAdmin,
                   parentAdminId,
                   allowManageLotteries,
+                  allowPaletAdmin,
                   role: d.role === 'admin' ? 'Admin' : 'Vendedor',
                   commission: parseFloat(d.commission) || 0,
                   status: d.status === 'inactive' || d.status === 'Inactivo' ? 'Inactivo' : 'Activo',
@@ -280,7 +332,14 @@ export const useStore = create<State>()(
                   if (freshUser) {
                      if (freshUser.status === 'Inactivo') {
                         // Logout if account was deactivated
-                        set({ currentUser: null, cart: [], selectedLotteries: [], saleMode: 0.20 });
+                        set({
+                           currentUser: null,
+                           cart: [],
+                           paletCart: [],
+                           selectedLotteries: [],
+                           selectedPaletLotteries: [],
+                           saleMode: 0.20
+                        });
                      } else {
                         // Update current user info and enforce saleMode constraints if changed
                         let newSaleMode = get().saleMode;
@@ -303,7 +362,8 @@ export const useStore = create<State>()(
          const parentTag = `parent:${user.parentAdminId || 'none'}`;
          const lotteryTag = user.allowManageLotteries === true ? 'lotteries_on' : 'lotteries_off';
          const subAdminTag = user.isSubAdmin ? 'type_subadmin' : (user.role === 'Admin' ? 'type_admin' : 'type_vendor');
-         const encodedName = `${user.name}||${user.saleModeAccess || 'Ambos'}||${paletTag}||${granjitaTag}||${parentTag}||${lotteryTag}||${subAdminTag}`;
+         const paletAdminTag = user.allowPaletAdmin === true ? 'palet_admin_on' : 'palet_admin_off';
+         const encodedName = `${user.name}||${user.saleModeAccess || 'Ambos'}||${paletTag}||${granjitaTag}||${parentTag}||${lotteryTag}||${subAdminTag}||${paletAdminTag}`;
          const { data, error } = await supabase.from('profiles').insert({
             name: encodedName,
             role: user.role === 'Admin' ? 'admin' : 'vendor',
@@ -330,13 +390,14 @@ export const useStore = create<State>()(
          return false;
       },
       
-      editUser: async (id: string | number, name: string, commission: number, status: 'Activo'|'Inactivo', username: string, password?: string, saleModeAccess?: '0.20'|'0.25'|'Ambos', allowPalet?: boolean, allowGranjita?: boolean, isSubAdmin?: boolean, parentAdminId?: string, allowManageLotteries?: boolean) => {
+      editUser: async (id: string | number, name: string, commission: number, status: 'Activo'|'Inactivo', username: string, password?: string, saleModeAccess?: '0.20'|'0.25'|'Ambos', allowPalet?: boolean, allowGranjita?: boolean, isSubAdmin?: boolean, parentAdminId?: string, allowManageLotteries?: boolean, allowPaletAdmin?: boolean) => {
          const paletTag = allowPalet !== false ? 'palet_on' : 'palet_off';
          const granjitaTag = allowGranjita !== false ? 'granjita_on' : 'granjita_off';
          const parentTag = `parent:${parentAdminId || 'none'}`;
          const lotteryTag = allowManageLotteries === true ? 'lotteries_on' : 'lotteries_off';
          const subAdminTag = isSubAdmin ? 'type_subadmin' : 'type_vendor';
-         const encodedName = `${name}||${saleModeAccess || 'Ambos'}||${paletTag}||${granjitaTag}||${parentTag}||${lotteryTag}||${subAdminTag}`;
+         const paletAdminTag = allowPaletAdmin === true ? 'palet_admin_on' : 'palet_admin_off';
+         const encodedName = `${name}||${saleModeAccess || 'Ambos'}||${paletTag}||${granjitaTag}||${parentTag}||${lotteryTag}||${subAdminTag}||${paletAdminTag}`;
          const updateData: any = {
             name: encodedName,
             commission,
@@ -361,7 +422,8 @@ export const useStore = create<State>()(
                   allowGranjita,
                   isSubAdmin: isSubAdmin !== undefined ? isSubAdmin : u.isSubAdmin,
                   parentAdminId: parentAdminId !== undefined ? parentAdminId : u.parentAdminId,
-                  allowManageLotteries: allowManageLotteries !== undefined ? allowManageLotteries : u.allowManageLotteries
+                  allowManageLotteries: allowManageLotteries !== undefined ? allowManageLotteries : u.allowManageLotteries,
+                  allowPaletAdmin: allowPaletAdmin !== undefined ? allowPaletAdmin : u.allowPaletAdmin
                } : u)
             }));
             return true;
@@ -505,11 +567,11 @@ export const useStore = create<State>()(
          return false;
       },
       
-      logout: () => set({ currentUser: null, cart: [], selectedLotteries: [], saleMode: 0.20 })
+      logout: () => set({ currentUser: null, cart: [], paletCart: [], selectedLotteries: [], selectedPaletLotteries: [], saleMode: 0.20 })
     }),
     {
       name: 'pos-storage',
-      version: 5,
+      version: 6,
       migrate: (persistedState: any, version: number) => {
          if (version < 5 || !version) {
             if (persistedState) {
@@ -518,6 +580,15 @@ export const useStore = create<State>()(
          }
          if (persistedState && typeof persistedState.ticketHeader === 'string' && /banca|oro/i.test(persistedState.ticketHeader)) {
             persistedState.ticketHeader = 'GO';
+         }
+         if (persistedState && version < 6) {
+            const legacyCart = Array.isArray(persistedState.cart) ? persistedState.cart : [];
+            const legacyPalets = legacyCart.filter((item: CartItem) => item?.isPalet);
+            persistedState.cart = legacyCart.filter((item: CartItem) => !item?.isPalet);
+            persistedState.paletCart = Array.isArray(persistedState.paletCart) ? [...persistedState.paletCart, ...legacyPalets] : legacyPalets;
+            if (!Array.isArray(persistedState.selectedPaletLotteries)) {
+              persistedState.selectedPaletLotteries = [];
+            }
          }
          return persistedState;
       }

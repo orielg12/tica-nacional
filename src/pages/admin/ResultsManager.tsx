@@ -1,7 +1,9 @@
-import { getLocalISODate, getStartOfDayUTC, getEndOfDayUTC } from '../../utils/dateUtils';
+import { getPanamaLocalISODate, getStartOfPanamaDayUTC, getEndOfPanamaDayUTC } from '../../utils/dateUtils';
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../utils/supabase';
 import { formatLotteryTime, isGranjitaLottery } from '../../utils/lotteryRules';
+import { DEFAULT_PALET_SETTINGS, evaluatePaletPrize, formatPaletClientDisplay, type PaletSettings, type PaletTicketRecord } from '../../utils/paletRules';
+import { fetchPaletSettings, fetchPaletTickets } from '../../services/paletService';
 import { GRANJITA_ANIMALS, formatAnimalDisplay } from '../../utils/granjitaAnimals';
 import { useStore } from '../../store/useStore';
 import { Printer, RefreshCw, Trophy, Zap, Trash2 } from 'lucide-react';
@@ -11,7 +13,7 @@ export default function ResultsManager() {
   const store = useStore();
   const enabledLotteries = store.lotteriesMaster.filter(l => l.isActive);
   const [lotteryId, setLotteryId] = useState(store.lotteriesMaster.find(l => l.isActive)?.id || store.lotteriesMaster[0]?.id || '1');
-  const [selectedDate, setSelectedDate] = useState(getLocalISODate());
+  const [selectedDate, setSelectedDate] = useState(getPanamaLocalISODate());
   const [prizes, setPrizes] = useState({ first: '', second: '', third: '' });
   const firstInputRef = useRef<HTMLInputElement>(null);
   const secondInputRef = useRef<HTMLInputElement>(null);
@@ -58,13 +60,15 @@ export default function ResultsManager() {
 
   // States for real-time calculations
   const [plays, setPlays] = useState<any[]>([]);
-  const [paletPlays, setPaletPlays] = useState<any[]>([]);
+  const [paletTickets, setPaletTickets] = useState<PaletTicketRecord[]>([]);
+  const [paletSettings, setPaletSettings] = useState<PaletSettings>(DEFAULT_PALET_SETTINGS);
   const [loadingPlays, setLoadingPlays] = useState(false);
   const [payoutDetails, setPayoutDetails] = useState<any>({
     totalSales: 0,
     totalPrizes: 0,
     netBalance: 0,
     winnersCount: 0,
+    totalTicketsCount: 0,
     winnersList: [],
     quinielaSales: 0,
     quinielaPrizes: 0,
@@ -72,16 +76,24 @@ export default function ResultsManager() {
     paletPrizes: 0
   });
 
-  // Fetch all active plays for the selected date and lottery
+  // Fetch all active plays for the selected date and lottery (Panamá)
   const fetchPlays = async () => {
     setLoadingPlays(true);
     try {
-      const { data, error } = await supabase
-        .from('ticket_numbers')
-        .select('*, ticket:ticket_id(*, ticket_numbers(amount))')
-        .eq('draw_id', lotteryId)
-        .gte('created_at', getStartOfDayUTC(selectedDate))
-        .lte('created_at', getEndOfDayUTC(selectedDate));
+      const [{ data, error }, pTickets, pCfg] = await Promise.all([
+        supabase
+          .from('ticket_numbers')
+          .select('*, ticket:ticket_id(*, ticket_numbers(amount))')
+          .eq('draw_id', lotteryId)
+          .gte('created_at', getStartOfPanamaDayUTC(selectedDate))
+          .lte('created_at', getEndOfPanamaDayUTC(selectedDate)),
+        fetchPaletTickets({
+          startDate: selectedDate,
+          endDate: selectedDate,
+          drawId: lotteryId,
+        }).catch(() => [] as PaletTicketRecord[]),
+        fetchPaletSettings().catch(() => DEFAULT_PALET_SETTINGS),
+      ]);
       
       if (!error && data) {
         // Filter out plays from cancelled tickets
@@ -91,23 +103,12 @@ export default function ResultsManager() {
         setPlays([]);
       }
 
-      // Fetch Palet Plays for this draw & date
-      const { data: pData } = await supabase
-        .from('palet_plays')
-        .select('*, palet_ticket:ticket_id(*)')
-        .gte('created_at', getStartOfDayUTC(selectedDate))
-        .lte('created_at', getEndOfDayUTC(selectedDate));
-
-      if (pData) {
-        const activePaletPlays = pData.filter((pp: any) => 
-          pp.palet_ticket && 
-          pp.palet_ticket.draw_id === lotteryId && 
-          pp.palet_ticket.status !== 'cancelled'
-        );
-        setPaletPlays(activePaletPlays);
-      } else {
-        setPaletPlays([]);
-      }
+      // Filtrar tickets PALETS válidos por fecha exacta del sorteo (t.date = selectedDate)
+      const validPalets = pTickets.filter(
+        (pt) => pt.status !== 'cancelled' && !pt.is_simulation && String(pt.date).slice(0, 10) === selectedDate
+      );
+      setPaletTickets(validPalets);
+      setPaletSettings(pCfg);
     } catch (e) {
       console.error("Error fetching plays:", e);
     } finally {
@@ -279,75 +280,70 @@ export default function ResultsManager() {
       }
     });
 
-    // 2. Evaluate Palets
-    paletPlays.forEach((pPlay) => {
-      const amt = parseFloat(pPlay.amount || '0');
-      paletSales += amt;
+    // 2. Evaluate Palets (reglas oficiales ordenadas y distintas por fecha del sorteo)
+    paletTickets.forEach((pTicket) => {
+      if (pTicket.is_simulation || pTicket.status === 'cancelled') return;
+      const client = formatPaletClientDisplay(pTicket.client_name, pTicket.client_identifier, pTicket.id, pTicket.ticket_number);
+      const vendor = pTicket.vendor_id || 'Anónimo';
+      const ticketId = pTicket.id;
 
-      const n1 = String(pPlay.num1).padStart(2, '0');
-      const n2 = String(pPlay.num2).padStart(2, '0');
-      let pPrize = 0;
-      const pTiers: string[] = [];
+      (pTicket.palet_plays || []).forEach((pPlay) => {
+        const qty = Math.max(1, Math.floor(Number(pPlay.quantity) || Number(pPlay.amount) || 1));
+        const amt = qty * 1.00;
+        paletSales += amt;
 
-      if (firstNum && secondNum) {
-        if ((n1 === firstNum && n2 === secondNum) || (n1 === secondNum && n2 === firstNum)) {
-          pPrize += amt * 500;
-          pTiers.push("Palet 1ro-2do ($500)");
-        }
-      }
-      if (secondNum && thirdNum) {
-        if ((n1 === secondNum && n2 === thirdNum) || (n1 === thirdNum && n2 === secondNum)) {
-          pPrize += amt * 100;
-          pTiers.push("Palet 2do-3ro ($100)");
-        }
-      }
-      if (firstNum && thirdNum) {
-        if ((n1 === firstNum && n2 === thirdNum) || (n1 === thirdNum && n2 === firstNum)) {
-          pPrize += amt * 500;
-          pTiers.push("Palet 1ro-3ro ($500)");
-        }
-      }
+        const evalRes = evaluatePaletPrize(
+          String(pPlay.num1),
+          String(pPlay.num2),
+          qty,
+          { first: firstNum, second: secondNum, third: thirdNum },
+          paletSettings
+        );
 
-      if (pPrize > 0) {
-        paletPrizes += pPrize;
-        const ticketId = pPlay.ticket_id;
-        const client = pPlay.palet_ticket?.client_name || 'General';
-        const vendor = pPlay.palet_ticket?.vendor_id || 'Anónimo';
+        if (evalRes.totalPrize > 0 && evalRes.matchedRule) {
+          const pPrize = evalRes.totalPrize;
+          paletPrizes += pPrize;
 
-        if (!winnersMap[ticketId]) {
-          winnersMap[ticketId] = {
-            ticketId,
-            shortId: ticketId.split('-')[0].toUpperCase(),
-            vendor,
-            client,
-            plays: []
-          };
+          if (!winnersMap[ticketId]) {
+            winnersMap[ticketId] = {
+              ticketId,
+              shortId: String(pTicket.ticket_number || ticketId.split('-')[0].toUpperCase()),
+              vendor,
+              client,
+              isPalet: true,
+              plays: []
+            };
+          }
+          winnersMap[ticketId].plays.push({
+            number: `PALET ${pPlay.numbers}`,
+            amount: amt,
+            unitLabel: `${qty} u. ($${amt.toFixed(2)})`,
+            prize: pPrize,
+            prizeDisplay: `$${pPrize.toFixed(2)}`,
+            tier: `Palet ${evalRes.matchedRule} ($${evalRes.prizePerUnit})`
+          });
         }
-        winnersMap[ticketId].plays.push({
-          number: `PALET ${pPlay.numbers}`,
-          amount: amt,
-          prize: pPrize,
-          tier: pTiers.join(' y ')
-        });
-      }
+      });
     });
 
     const totalSales = quinielaSales + paletSales;
     const totalPrizes = quinielaPrizes + paletPrizes;
     const winnersList = Object.values(winnersMap);
+    const totalTicketsCount = new Set(plays.map(p => p.ticket_id)).size + paletTickets.length;
 
     setPayoutDetails({
       totalSales,
       totalPrizes,
       netBalance: totalSales - totalPrizes,
       winnersCount: winnersList.length,
+      totalTicketsCount,
       winnersList,
       quinielaSales,
       quinielaPrizes,
       paletSales,
       paletPrizes
     });
-  }, [plays, paletPlays, prizes.first, prizes.second, prizes.third, store.saleMode]);
+  }, [plays, paletTickets, paletSettings, prizes.first, prizes.second, prizes.third, store.saleMode]);
 
   const handleSubmit = async () => {
     const isGranjita = isGranjitaLottery(lotteryId);
@@ -708,7 +704,7 @@ export default function ResultsManager() {
                 <div style={{ background: '#0f172a', padding: '1rem', borderRadius: '8px', border: '1px solid #334155' }}>
                    <div style={{ fontSize: '0.85rem', color: '#94a3b8', fontWeight: 'bold' }}>Tickets Ganadores Encontrados:</div>
                    <div style={{ fontSize: '1.8rem', fontWeight: 'black', color: 'white', marginTop: '0.2rem' }}>
-                      {payoutDetails.winnersCount} <span style={{ fontSize: '0.9rem', color: '#64748b' }}>de {new Set(plays.map(p=>p.ticket_id)).size} vendidos</span>
+                      {payoutDetails.winnersCount} <span style={{ fontSize: '0.9rem', color: '#64748b' }}>de {payoutDetails.totalTicketsCount ?? new Set(plays.map(p=>p.ticket_id)).size} vendidos</span>
                    </div>
                 </div>
 
@@ -735,7 +731,10 @@ export default function ResultsManager() {
                                 </div>
                                 <div style={{ color: '#e2e8f0', fontSize: '0.75rem', fontStyle: 'italic', marginTop: '0.1rem' }}>
                                    {win.plays.map((p: any, pIdx: number) => (
-                                      <span key={pIdx}>Jugó {p.number} ({p.amount}v) y gana {p.tier} ({p.prize}t){pIdx < win.plays.length - 1 ? ', ' : ''}</span>
+                                      <span key={pIdx}>
+                                        Jugó {p.number} ({p.unitLabel || `${p.amount}v`}) y gana {p.tier} ({p.prizeDisplay || `$${Number(p.prize).toFixed(2)}`})
+                                        {pIdx < win.plays.length - 1 ? ', ' : ''}
+                                      </span>
                                    ))}
                                 </div>
                             </div>
