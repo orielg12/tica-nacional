@@ -412,6 +412,7 @@ export async function payPaletPrize(
     p_client_request_id: clientRequestId || generatePaletRequestId('payout'),
   });
   if (error) throw new Error(error.message);
+  void triggerSheetsQueueSync({ monthKey: undefined }).catch(() => {});
   return data as {
     success: boolean;
     idempotent_replay?: boolean;
@@ -435,6 +436,11 @@ export async function revertPaletPayoutAdmin(
     p_admin_password: creds.password,
   });
   if (error) throw new Error(error.message);
+  void triggerSheetsQueueSync({
+    monthKey: undefined,
+    actorUsername: creds.username,
+    actorPassword: creds.password,
+  }).catch(() => {});
   return data;
 }
 
@@ -536,6 +542,27 @@ export async function updatePaletSheetsConfigAdmin(
   return data;
 }
 
+async function extractEdgeFunctionError(error: unknown, fallback: string): Promise<string> {
+  const errObj = error as { message?: string; context?: Response } | null;
+  if (errObj?.context) {
+    try {
+      const text = await errObj.context.clone().text();
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as { error?: string; message?: string };
+          if (parsed?.error) return parsed.error;
+          if (parsed?.message) return parsed.message;
+        } catch {
+          return text;
+        }
+      }
+    } catch {
+      // ignore body read error and fall back to errObj.message
+    }
+  }
+  return errObj?.message || fallback;
+}
+
 export async function saveGoogleCredentialsServerOnly(payload: {
   adminUsername: string;
   adminPassword: string;
@@ -548,12 +575,18 @@ export async function saveGoogleCredentialsServerOnly(payload: {
   const { data, error } = await supabase.functions.invoke('palet-sheets-sync', {
     body: { action: 'configure_credentials', ...payload },
   });
-  if (error) throw new Error(error.message || 'Error conectando con el servidor de Google Sheets.');
+  if (error) {
+    throw new Error(await extractEdgeFunctionError(error, 'Error conectando con el servidor de Google Sheets.'));
+  }
+  if (data && typeof data === 'object' && 'error' in data && (data as { error?: string }).error) {
+    throw new Error((data as { error: string }).error);
+  }
   return data;
 }
 
 export async function triggerSheetsQueueSync(options?: {
   forceFullResync?: boolean;
+  monthKey?: string | null;
   drawId?: string;
   manual?: boolean;
   actorUsername?: string;
@@ -563,9 +596,11 @@ export async function triggerSheetsQueueSync(options?: {
     username: options?.actorUsername,
     password: options?.actorPassword,
   });
+  const useMonthSync = !options?.forceFullResync && ('monthKey' in (options || {}));
   const { data, error } = await supabase.functions.invoke('palet-sheets-sync', {
     body: {
-      action: options?.forceFullResync ? 'full_resync' : 'process_queue',
+      action: options?.forceFullResync ? 'full_resync' : useMonthSync ? 'sync_month' : 'process_queue',
+      monthKey: options?.monthKey || undefined,
       drawId: options?.drawId,
       manual: options?.manual,
       actorUsername: creds.username,
@@ -574,6 +609,11 @@ export async function triggerSheetsQueueSync(options?: {
       adminPassword: creds.password,
     },
   });
-  if (error) throw new Error(error.message || 'No se pudo contactar la sincronización con Google Sheets.');
+  if (error) {
+    throw new Error(await extractEdgeFunctionError(error, 'No se pudo contactar la sincronización con Google Sheets.'));
+  }
+  if (data && typeof data === 'object' && 'error' in data && (data as { error?: string }).error) {
+    throw new Error((data as { error: string }).error);
+  }
   return data;
 }

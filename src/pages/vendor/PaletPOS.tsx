@@ -284,16 +284,12 @@ export default function PaletPOS() {
 
   const generatePaletShareMessage = (
     results: PaletSaleResult[],
-    confirmedCartItems: typeof paletCart,
-    clientLabel: string
+    confirmedCartItems: typeof paletCart
   ) => {
     const confirmedDrawSet = new Set(results.map((r) => r.draw_id));
     const grandTotal = results.reduce((s, r) => s + Number(r.total_amount || 0), 0);
     const lines: string[] = [
       `🎯 *JUGADA PALETS CONFIRMADA* ✅`,
-      `👤 Cliente: ${clientLabel}`,
-      `📅 Fecha: ${ticketDate}`,
-      `💵 Precio unitario: $${unitPrice.toFixed(2)}`,
       '',
     ];
 
@@ -366,12 +362,17 @@ export default function PaletPOS() {
             }
           }
           const entry = playsByDraw.get(lot.id) || { lottery: lot, plays: [] };
-          entry.plays.push({
-            num1: n1,
-            num2: n2,
-            quantity: qty,
-            clientUnitPrice: unitPrice,
-          });
+          const existingPlay = entry.plays.find((p) => p.num1 === n1 && p.num2 === n2);
+          if (existingPlay) {
+            existingPlay.quantity += qty;
+          } else {
+            entry.plays.push({
+              num1: n1,
+              num2: n2,
+              quantity: qty,
+              clientUnitPrice: unitPrice,
+            });
+          }
           playsByDraw.set(lot.id, entry);
         }
       }
@@ -428,7 +429,7 @@ export default function PaletPOS() {
           createdResults[0]?.ticket_number
         );
         const ticketString = generateTicketTextFromResults(createdResults, snapshotCart, clientDisplay);
-        const shareMsg = generatePaletShareMessage(createdResults, snapshotCart, clientDisplay);
+        const shareMsg = generatePaletShareMessage(createdResults, snapshotCart);
 
         setConfirmationMessage(shareMsg);
         if (action === 'print' || action === 'save') {
@@ -724,6 +725,21 @@ export default function PaletPOS() {
           }`}
         >
           <div className={`w-full mx-auto flex flex-col gap-2.5 ${isDesktop ? 'bg-gray-800 p-6 rounded-2xl border border-gray-700 shadow-xl' : ''}`}>
+            {/* NOMBRE DEL CLIENTE ARRIBA DEL TECLADO */}
+            <div className="w-full">
+              <SafeTextInput
+                placeholder="Nombre del cliente (Opcional)"
+                value={clientName}
+                onValueChange={setClientName}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="w-full bg-[#1e293b] border border-gray-700 text-white rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-teal-400 transition-colors placeholder-gray-500"
+              />
+            </div>
+
             <div className="flex gap-2 w-full">
               <div className="flex-[3] grid grid-cols-3 gap-2">
                 {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((num) => (

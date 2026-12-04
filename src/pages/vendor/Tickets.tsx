@@ -1,4 +1,5 @@
 import { getPanamaLocalISODate, getStartOfPanamaDayUTC, getEndOfPanamaDayUTC, formatPanamaTime } from '../../utils/dateUtils';
+import { formatLotteryTime } from '../../utils/lotteryRules';
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../utils/supabase';
 import { Printer, XCircle, RefreshCw } from 'lucide-react';
@@ -25,6 +26,7 @@ export default function Tickets() {
   const [filterDate, setFilterDate] = useState(() => getPanamaLocalISODate());
   const [filterLottery, setFilterLottery] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
+  const [filterModality, setFilterModality] = useState<'all' | 'traditional' | 'palets'>('all');
 
   const [payoutsMap, setPayoutsMap] = useState<Record<string, number>>({});
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -315,12 +317,30 @@ export default function Tickets() {
     }
   };
 
+  const getDrawBadgeLabel = (drawId: string, fallbackName?: string | null) => {
+    const lot = store.lotteriesMaster.find((l) => l.id === drawId);
+    if (lot) {
+      return `${lot.name} (${formatLotteryTime(lot.hour, lot.minute)})`;
+    }
+    return fallbackName || drawId;
+  };
+
   // Filtrado de tickets del lado del cliente para mayor rapidez y simplicidad
-  const filteredTickets = tickets.filter(t => {
-     const matchesLottery = filterLottery === 'all' || t.ticket_numbers?.some((n: any) => n.draw_id === filterLottery);
-     const matchesStatus = filterStatus === 'all' || t.status === filterStatus;
-     return matchesLottery && matchesStatus;
-  });
+  const filteredTickets = filterModality === 'palets'
+    ? []
+    : tickets.filter(t => {
+        const matchesLottery = filterLottery === 'all' || t.ticket_numbers?.some((n: any) => n.draw_id === filterLottery);
+        const matchesStatus = filterStatus === 'all' || t.status === filterStatus;
+        return matchesLottery && matchesStatus;
+      });
+
+  const filteredPalets = filterModality === 'traditional'
+    ? []
+    : paletTickets.filter(
+        (pt) =>
+          (filterLottery === 'all' || pt.draw_id === filterLottery) &&
+          (filterStatus === 'all' || pt.status === filterStatus)
+      );
 
   return (
     <div
@@ -372,6 +392,18 @@ export default function Tickets() {
             </select>
          </div>
          <div className="flex-1">
+            <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Tipo / Modalidad</label>
+            <select
+              value={filterModality}
+              onChange={e => setFilterModality(e.target.value as 'all' | 'traditional' | 'palets')}
+              className="w-full bg-slate-950 border border-slate-800 text-teal-300 font-bold p-2 rounded-lg outline-none focus:border-teal-500"
+            >
+              <option value="all">TODOS (TRADICIONAL + PALETS)</option>
+              <option value="traditional">SOLO TRADICIONAL</option>
+              <option value="palets">SOLO PALETS</option>
+            </select>
+         </div>
+         <div className="flex-1">
             <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">Estado</label>
             <select 
               value={filterStatus}
@@ -417,8 +449,23 @@ export default function Tickets() {
              </div>
               <div className="flex justify-between items-center text-gray-400 text-xs mt-1">
                  <span>Cliente: <span className="text-white font-bold">{t.client_name || 'General'}</span></span>
-                 <span>{new Date(t.created_at).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+                 <span className="font-mono text-slate-400">Procesado: {new Date(t.created_at).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
               </div>
+
+              {/* Sorteo y hora del sorteo */}
+              {(() => {
+                const drawIds = Array.from(new Set((t.ticket_numbers || []).map((n: any) => n.draw_id).filter(Boolean))) as string[];
+                if (drawIds.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {drawIds.map((drawId) => (
+                      <span key={drawId} className="text-[11px] font-bold text-sky-300 bg-sky-950/50 border border-sky-800/40 px-2 py-0.5 rounded">
+                        🎰 {getDrawBadgeLabel(drawId)}
+                      </span>
+                    ))}
+                  </div>
+                );
+              })()}
 
               {/* Monto y comisión del ticket */}
               {t.status !== 'cancelled' && (() => {
@@ -462,19 +509,12 @@ export default function Tickets() {
              </div>
           </div>
         ))}
-        {!loading && filteredTickets.length === 0 && paletTickets.length === 0 && (
+        {!loading && filteredTickets.length === 0 && filteredPalets.length === 0 && (
            <p className="text-gray-500 text-center py-10 italic">No hay tickets registrados con los filtros seleccionados.</p>
         )}
 
         {/* Tickets independientes de PALETS ($1.00 c/u) — solo si existen en la fecha */}
-        {!loading && paletTickets.length > 0 && (() => {
-          const filteredPalets = paletTickets.filter(
-            (pt) =>
-              (filterLottery === 'all' || pt.draw_id === filterLottery) &&
-              (filterStatus === 'all' || pt.status === filterStatus)
-          );
-          if (filteredPalets.length === 0) return null;
-
+        {!loading && filteredPalets.length > 0 && (() => {
           const validPaletSales = filteredPalets
             .filter((pt) => pt.status !== 'cancelled' && !pt.is_simulation)
             .reduce((sum, pt) => sum + (Number(pt.total_amount) || 0), 0);
@@ -511,8 +551,13 @@ export default function Tickets() {
                       </span>
                     </div>
                     <div className="flex justify-between items-center text-xs text-gray-400 mt-1">
-                      <span>Cliente: <strong className="text-white">{clientText}</strong> · {pt.draw_name || pt.draw_id}</span>
-                      <span className="text-slate-400 font-mono">{formatPanamaTime(pt.created_at, false)}</span>
+                      <span>Cliente: <strong className="text-white">{clientText}</strong></span>
+                      <span className="text-slate-400 font-mono">Procesado: {formatPanamaTime(pt.created_at, false)}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      <span className="text-[11px] font-bold text-amber-300 bg-amber-950/50 border border-amber-700/40 px-2 py-0.5 rounded">
+                        🎯 {getDrawBadgeLabel(pt.draw_id, pt.draw_name)}
+                      </span>
                     </div>
                     <div className="flex justify-between items-center text-xs mt-1">
                       <span className="text-gray-400">Total: <strong className="text-teal-400 font-mono">${Number(pt.total_amount).toFixed(2)}</strong></span>

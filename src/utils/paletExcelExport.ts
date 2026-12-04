@@ -41,10 +41,10 @@ export async function buildPaletExcelWorkbook(
   headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
   headerRow.height = 24;
 
-  // Ordenar de mayor a menor cantidad de ventas antes de escribir
+  // Ordenar de mayor a menor cantidad vendida antes de escribir
   const sorted = [...rows].sort((a, b) => {
-    if (b.timesSold !== a.timesSold) return b.timesSold - a.timesSold;
     if (b.totalQuantity !== a.totalQuantity) return b.totalQuantity - a.totalQuantity;
+    if (b.timesSold !== a.timesSold) return b.timesSold - a.timesSold;
     return b.date.localeCompare(a.date);
   });
 
@@ -67,10 +67,10 @@ export async function buildPaletExcelWorkbook(
     addedRow.getCell(3).alignment = { horizontal: 'center', vertical: 'middle' };
     addedRow.getCell(5).alignment = { horizontal: 'center', vertical: 'middle' };
 
-    // Resaltar en amarillo ÚNICAMENTE la celda de la combinación cuando alcance 2 o más ventas válidas
+    // Resaltar en amarillo ÚNICAMENTE la celda de la combinación cuando alcance 2+ unidades o 2+ tickets válidos
     const comboCell = addedRow.getCell(1);
     comboCell.alignment = { horizontal: 'center', vertical: 'middle' };
-    if (item.timesSold >= 2) {
+    if (item.totalQuantity >= 2 || item.timesSold >= 2) {
       comboCell.fill = {
         type: 'pattern',
         pattern: 'solid',

@@ -273,17 +273,17 @@ export function aggregatePaletSales(
 
   let rows = Array.from(map.values()).map(row => ({
     ...row,
-    highlightYellow: row.timesSold >= 2,
+    highlightYellow: row.totalQuantity >= 2 || row.timesSold >= 2,
   }));
 
   if (filters?.onlyTwoOrMore) {
-    rows = rows.filter(r => r.timesSold >= 2);
+    rows = rows.filter(r => r.totalQuantity >= 2 || r.timesSold >= 2);
   }
 
-  // Ordenar de mayor a menor cantidad de ventas (veces vendida, luego cantidad total, luego fecha desc)
+  // Ordenar de mayor a menor cantidad vendida (unidades/palets, luego tickets, luego fecha desc)
   rows.sort((a, b) => {
-    if (b.timesSold !== a.timesSold) return b.timesSold - a.timesSold;
     if (b.totalQuantity !== a.totalQuantity) return b.totalQuantity - a.totalQuantity;
+    if (b.timesSold !== a.timesSold) return b.timesSold - a.timesSold;
     if (b.date !== a.date) return b.date.localeCompare(a.date);
     return a.combination.localeCompare(b.combination);
   });

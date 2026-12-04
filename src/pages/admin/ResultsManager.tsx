@@ -3,7 +3,7 @@ import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../utils/supabase';
 import { formatLotteryTime, isGranjitaLottery } from '../../utils/lotteryRules';
 import { DEFAULT_PALET_SETTINGS, evaluatePaletPrize, formatPaletClientDisplay, type PaletSettings, type PaletTicketRecord } from '../../utils/paletRules';
-import { fetchPaletSettings, fetchPaletTickets } from '../../services/paletService';
+import { fetchPaletSettings, fetchPaletTickets, triggerSheetsQueueSync } from '../../services/paletService';
 import { GRANJITA_ANIMALS, formatAnimalDisplay } from '../../utils/granjitaAnimals';
 import { useStore } from '../../store/useStore';
 import { Printer, RefreshCw, Trophy, Zap, Trash2 } from 'lucide-react';
@@ -384,6 +384,7 @@ export default function ResultsManager() {
       });
 
       if (!error) {
+        void triggerSheetsQueueSync({ monthKey: selectedDate.slice(0, 7) }).catch(() => {});
         alert("Resultados publicados con éxito en la Nube.");
       } else {
          console.warn("No Supabase connection.");

@@ -1,6 +1,7 @@
 import { supabase } from '../utils/supabase';
 import { getLocalISODate } from '../utils/dateUtils';
 import { useStore } from '../store/useStore';
+import { triggerSheetsQueueSync } from './paletService';
 
 export interface AutoResultStatus {
   drawId: string;
@@ -227,6 +228,10 @@ export async function syncAutoResults(targetDate: string = getLocalISODate()): P
         message: 'Esperando publicación oficial de resultados'
       });
     }
+  }
+
+  if (resultsStatuses.some((r) => r.status === 'updated')) {
+    void triggerSheetsQueueSync({ monthKey: targetDate.slice(0, 7) }).catch(() => {});
   }
 
   return resultsStatuses;

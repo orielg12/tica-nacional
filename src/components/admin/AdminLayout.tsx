@@ -149,10 +149,10 @@ export default function AdminLayout() {
       </div>
 
       {/* Nav */}
-      <nav style={{ flex: 1, minHeight: 0, padding: '0.75rem 0', overflowY: 'auto', overscrollBehavior: 'contain', WebkitOverflowScrolling: 'touch' }}>
+      <nav style={{ flex: 1, minHeight: 0, padding: '1rem 0.75rem', display: 'flex', flexDirection: 'column', gap: '0.9rem', overflowY: 'auto', overscrollBehavior: 'contain', WebkitOverflowScrolling: 'touch' }}>
         {navLinks.map(group => (
-          <div key={group.group}>
-            <div style={{ padding: '0 1.5rem', fontSize: '0.65rem', color: '#5b6b84', fontWeight: 'bold', letterSpacing: '1px', margin: '1rem 0 0.5rem 0' }}>
+          <div key={group.group} style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+            <div style={{ padding: '0 0.75rem', fontSize: '0.68rem', color: '#64748b', fontWeight: 'bold', letterSpacing: '1px', margin: '0.25rem 0' }}>
               {group.group}
             </div>
             {group.items.map(item => {
@@ -419,14 +419,15 @@ function getNavStyle(isActive: boolean): React.CSSProperties {
   return {
     display: 'flex',
     alignItems: 'center',
-    gap: '0.8rem',
-    padding: '0.7rem 1.5rem',
-    color: isActive ? '#fff' : '#8b9bb4',
-    backgroundColor: isActive ? 'rgba(255,255,255,0.05)' : 'transparent',
-    borderLeft: isActive ? '3px solid #0f766e' : '3px solid transparent',
+    gap: '0.85rem',
+    padding: '0.9rem 1rem',
+    borderRadius: '10px',
+    color: isActive ? '#fff' : '#cbd5e1',
+    backgroundColor: isActive ? 'rgba(15, 118, 110, 0.35)' : 'rgba(255,255,255,0.03)',
+    borderLeft: isActive ? '3px solid #14b8a6' : '3px solid transparent',
     textDecoration: 'none',
-    fontSize: '0.85rem',
+    fontSize: '0.92rem',
     transition: 'all 0.2s',
-    fontWeight: isActive ? '600' : 'normal'
+    fontWeight: isActive ? '700' : '500'
   };
 }

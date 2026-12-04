@@ -354,10 +354,10 @@ test('7. Acumulados, anulación conservando historial, resaltado amarillo dinám
       date: '2026-12-03',
       created_at: '2026-12-03T15:00:00Z',
       status: 'active',
-      total_amount: 2.0,
+      total_amount: 1.0,
       source: 'POS',
       palet_plays: [
-        { id: 'pl-1', ticket_id: 'tk-1', numbers: '12-34', num1: '12', num2: '34', quantity: 2, unit_price: 1.0, amount: 2.0 },
+        { id: 'pl-1', ticket_id: 'tk-1', numbers: '12-34', num1: '12', num2: '34', quantity: 1, unit_price: 1.0, amount: 1.0 },
       ],
     },
     {
@@ -410,6 +410,22 @@ test('7. Acumulados, anulación conservando historial, resaltado amarillo dinám
   const aggAfterCancel = aggregatePaletSales(afterCancel, LOTTERY_SCHEDULE);
   assert.equal(aggAfterCancel.length, 1);
   assert.equal(aggAfterCancel[0].highlightYellow, false);
+
+  // Un solo ticket de $2.00 (cantidad 2) equivale a vender 2 veces la combinación -> sí activa amarillo y filtro Solo 2+
+  const singleQtyTwo: PaletTicketRecord[] = [
+    {
+      ...tickets[0],
+      id: 'tk-single-2',
+      total_amount: 2.0,
+      palet_plays: [
+        { id: 'pl-s2', ticket_id: 'tk-single-2', numbers: '12-34', num1: '12', num2: '34', quantity: 2, unit_price: 1.0, amount: 2.0 },
+      ],
+    },
+  ];
+  const aggSingleQtyTwo = aggregatePaletSales(singleQtyTwo, LOTTERY_SCHEDULE, { onlyTwoOrMore: true });
+  assert.equal(aggSingleQtyTwo.length, 1);
+  assert.equal(aggSingleQtyTwo[0].totalQuantity, 2);
+  assert.equal(aggSingleQtyTwo[0].highlightYellow, true);
 
   // >1,200 registros sin truncamiento en Excel
   const largeTickets: PaletTicketRecord[] = [];

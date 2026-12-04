@@ -72,6 +72,17 @@ function getErrorMessage(err: unknown, fallback = 'Error inesperado.'): string {
   return err instanceof Error ? err.message : String(err || fallback);
 }
 
+function extractGoogleSpreadsheetId(rawId: string, rawUrl?: string): string {
+  const candidates = [rawId, rawUrl || ''];
+  for (const raw of candidates) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) continue;
+    const match = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/i);
+    if (match?.[1]) return match[1];
+  }
+  return String(rawId || '').trim();
+}
+
 export default function PaletsModule() {
   const store = useStore();
   const currentUser = store.currentUser;
@@ -529,10 +540,12 @@ export default function PaletsModule() {
     setBusyAction('sheets-cfg');
     setStatusBanner(null);
     try {
+      const resolvedId = extractGoogleSpreadsheetId(spreadsheetIdInput, spreadsheetUrlInput);
+      const resolvedUrl = spreadsheetUrlInput.trim() || (resolvedId ? `https://docs.google.com/spreadsheets/d/${resolvedId}` : '');
       await updatePaletSheetsConfigAdmin(adminUser, adminPass, {
         documentName: docNameInput || 'CONTROL GENERAL DE PALETS',
-        spreadsheetId: spreadsheetIdInput,
-        spreadsheetUrl: spreadsheetUrlInput,
+        spreadsheetId: resolvedId,
+        spreadsheetUrl: resolvedUrl,
         autoSyncEnabled: autoSyncInput,
       });
       await loadAll();
@@ -548,15 +561,34 @@ export default function PaletsModule() {
     e.preventDefault();
     setBusyAction('sheets-auth');
     setStatusBanner(null);
+    let parsedServiceEmail: string | null = null;
     try {
+      const resolvedId =
+        extractGoogleSpreadsheetId(spreadsheetIdInput, spreadsheetUrlInput) ||
+        sheetsStatus.spreadsheetId ||
+        undefined;
+
+      if (authModeInput === 'service_account' && serviceAccountJsonInput.trim()) {
+        let parsed: { client_email?: string; private_key?: string } | null = null;
+        try {
+          parsed = JSON.parse(serviceAccountJsonInput.trim());
+        } catch {
+          throw new Error('El JSON de la Cuenta de Servicio no es válido. Verifica haber copiado todo el archivo .json desde { hasta }.');
+        }
+        if (!parsed?.client_email || !parsed?.private_key) {
+          throw new Error('El JSON no contiene "client_email" o "private_key". Asegúrate de pegar una llave JSON de Cuenta de Servicio de Google Cloud.');
+        }
+        parsedServiceEmail = parsed.client_email;
+      }
+
       await saveGoogleCredentialsServerOnly({
         adminUsername: adminUser,
         adminPassword: adminPass,
         authMode: authModeInput,
-        serviceAccountJson: authModeInput === 'service_account' ? serviceAccountJsonInput : undefined,
-        oauthCodeOrRefreshToken: authModeInput === 'oauth2' ? oauthTokenInput : undefined,
+        serviceAccountJson: authModeInput === 'service_account' ? serviceAccountJsonInput.trim() : undefined,
+        oauthCodeOrRefreshToken: authModeInput === 'oauth2' ? oauthTokenInput.trim() : undefined,
         documentName: docNameInput || 'CONTROL GENERAL DE PALETS',
-        spreadsheetId: spreadsheetIdInput || undefined,
+        spreadsheetId: resolvedId,
       });
       setServiceAccountJsonInput('');
       setOauthTokenInput('');
@@ -566,7 +598,12 @@ export default function PaletsModule() {
         text: 'Cuenta de Google verificada y credenciales guardadas de forma segura en el servidor (nunca expuestas al navegador/APK).',
       });
     } catch (err: unknown) {
-      setStatusBanner({ type: 'err', text: getErrorMessage(err) });
+      const rawMsg = getErrorMessage(err);
+      const emailHint = parsedServiceEmail ? ` (Cuenta: ${parsedServiceEmail})` : '';
+      const permissionHint = /permission|not found|forbidden|quota|caller/i.test(rawMsg)
+        ? ` Asegúrate de copiar el Spreadsheet ID de tu hoja y compartirla como Editor con${emailHint || ' el client_email del JSON'}.`
+        : '';
+      setStatusBanner({ type: 'err', text: `${rawMsg}${permissionHint}` });
     } finally {
       setBusyAction(null);
     }
@@ -1144,8 +1181,8 @@ export default function PaletsModule() {
               <thead>
                 <tr style={{ backgroundColor: '#17233D', color: '#fff' }}>
                   <th style={{ padding: '0.7rem', textAlign: 'center' }}>Número o Combinación</th>
-                  <th style={{ padding: '0.7rem', textAlign: 'center' }}>Veces Vendido</th>
-                  <th style={{ padding: '0.7rem', textAlign: 'center' }}>Cantidad Total de Unidades</th>
+                  <th style={{ padding: '0.7rem', textAlign: 'center' }}>N° Tickets</th>
+                  <th style={{ padding: '0.7rem', textAlign: 'center' }}>Palets Vendidos ($1)</th>
                   <th style={{ padding: '0.7rem', textAlign: 'right' }}>Total Vendido ($)</th>
                   <th style={{ padding: '0.7rem', textAlign: 'left' }}>Nombre del Sorteo</th>
                   <th style={{ padding: '0.7rem', textAlign: 'center' }}>Fecha</th>
@@ -1349,8 +1386,8 @@ export default function PaletsModule() {
               <tr style={{ backgroundColor: '#17233D', color: '#fff' }}>
                 <th style={{ padding: '0.7rem', textAlign: 'center' }}>#</th>
                 <th style={{ padding: '0.7rem', textAlign: 'center' }}>Combinación</th>
-                <th style={{ padding: '0.7rem', textAlign: 'center' }}>Veces Vendida</th>
-                <th style={{ padding: '0.7rem', textAlign: 'center' }}>Cantidad Total</th>
+                <th style={{ padding: '0.7rem', textAlign: 'center' }}>N° Tickets</th>
+                <th style={{ padding: '0.7rem', textAlign: 'center' }}>Palets Vendidos ($1)</th>
                 <th style={{ padding: '0.7rem', textAlign: 'right' }}>Total Recaudado</th>
                 <th style={{ padding: '0.7rem', textAlign: 'left' }}>Sorteo</th>
                 <th style={{ padding: '0.7rem', textAlign: 'center' }}>Fecha</th>

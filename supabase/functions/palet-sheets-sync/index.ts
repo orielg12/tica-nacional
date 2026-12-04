@@ -10,36 +10,76 @@ const corsHeaders = {
 };
 
 const YELLOW_BG = { red: 0.996, green: 0.941, blue: 0.541 };
+const RED_BG = { red: 0.996, green: 0.886, blue: 0.886 };
+const GREEN_BG = { red: 0.863, green: 0.988, blue: 0.906 };
 const WHITE_BG = { red: 1, green: 1, blue: 1 };
 const HEADER_BG = { red: 0.09, green: 0.137, blue: 0.239 };
 
-const LEDGER_HEADERS = [
+const MONTH_ABBR = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC'];
+
+function getPanamaCurrentMonthKey(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Panama',
+      year: 'numeric',
+      month: '2-digit',
+    }).format(new Date()).slice(0, 7);
+  } catch {
+    const panama = new Date(Date.now() - 5 * 60 * 60 * 1000);
+    return panama.toISOString().slice(0, 7);
+  }
+}
+
+function formatMonthTabSuffix(monthKey: string): string {
+  const [yr, mo] = String(monthKey || '').split('-');
+  const idx = Number(mo) - 1;
+  const abbr = MONTH_ABBR[idx] || mo || 'MES';
+  return `${abbr} ${yr || ''}`.trim();
+}
+
+function getNextMonthStartDate(monthKey: string): string {
+  const [yrStr, moStr] = monthKey.split('-');
+  const yr = Number(yrStr);
+  const mo = Number(moStr);
+  if (!Number.isFinite(yr) || !Number.isFinite(mo)) return '2099-01-01';
+  if (mo >= 12) return `${yr + 1}-01-01`;
+  return `${yr}-${String(mo + 1).padStart(2, '0')}-01`;
+}
+
+const VENTAS_HEADERS = [
   'ID Registro',
   'Fecha',
   'Hora',
+  'Sorteo',
   'Cliente',
   'Combinación',
-  'Veces Vendida Acum.',
+  'Acumulado (Día+Sorteo)',
   'Cantidad',
   'Precio Unitario',
   'Importe Total',
   'Operador',
   'Estado',
+  'Premio ($)',
+  'Estado Premio',
+];
+
+const RESUMEN_HEADERS = [
+  'Fecha',
+  'Sorteo',
+  'Combinación',
+  'Cantidad Vendida ($1)',
+  'Total Recaudado',
+  'Premio ($)',
+  'Balance Neto',
+  'N° Tickets',
+  'Clientes',
+  'Resaltado',
 ];
 
 interface SheetMetaItem {
   sheetId: number;
   title: string;
   rowCount: number;
-}
-
-interface FormatUpdateItem {
-  rowIndex: number;
-  colIndex: number;
-  format: {
-    backgroundColor?: { red: number; green: number; blue: number };
-    bold?: boolean;
-  };
 }
 
 interface PaletPlayRow {
@@ -54,6 +94,8 @@ interface PaletPlayRow {
 interface PaletTicketRow {
   id: string;
   ticket_number?: number | null;
+  draw_id: string;
+  draw_name?: string | null;
   vendor_id?: string | null;
   client_name?: string | null;
   client_identifier?: string | null;
@@ -140,6 +182,7 @@ async function signJwtRs256(privateKeyPem: string, payloadObj: Record<string, un
   const signingInput = `${header}.${payload}`;
 
   const pemBody = privateKeyPem
+    .replace(/\\n/g, '')
     .replace(/-----BEGIN PRIVATE KEY-----/g, '')
     .replace(/-----END PRIVATE KEY-----/g, '')
     .replace(/\s+/g, '');
@@ -272,7 +315,9 @@ async function fetchGoogleWithRetry(
         const retryAfterSec = retryAfterRaw ? Number(retryAfterRaw) : NaN;
         const baseDelay = Number.isFinite(retryAfterSec) && retryAfterSec > 0
           ? retryAfterSec * 1000
-          : Math.min(8000, 400 * Math.pow(2, attempt));
+          : res.status === 429
+            ? Math.min(15000, 3000 * Math.pow(2, attempt))
+            : Math.min(8000, 400 * Math.pow(2, attempt));
         const jitter = Math.floor(Math.random() * 250);
         await new Promise((r) => setTimeout(r, baseDelay + jitter));
         attempt += 1;
@@ -386,6 +431,36 @@ function createGoogleSheetsAdapter(accessToken: string) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error?.message || `Error escribiendo rango ${rangeA1}.`);
     },
+    async batchWriteRanges(
+      spreadsheetId: string,
+      dataItems: Array<{ range: string; values: (string | number)[][] }>
+    ) {
+      if (dataItems.length === 0) return;
+      const res = await fetchGoogleWithRetry(`${baseUrl}/${spreadsheetId}/values:batchUpdate`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          valueInputOption: 'USER_ENTERED',
+          data: dataItems.map((item) => ({
+            range: item.range,
+            majorDimension: 'ROWS',
+            values: item.values,
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error?.message || 'Error escribiendo rangos en lote Google Sheets.');
+    },
+    async batchClearRanges(spreadsheetId: string, ranges: string[]) {
+      if (ranges.length === 0) return;
+      const res = await fetchGoogleWithRetry(`${baseUrl}/${spreadsheetId}/values:batchClear`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ranges }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error?.message || 'Error limpiando rangos en lote Google Sheets.');
+    },
     async clearRange(spreadsheetId: string, rangeA1: string) {
       const res = await fetchGoogleWithRetry(`${baseUrl}/${spreadsheetId}/values/${encodeURIComponent(rangeA1)}:clear`, {
         method: 'POST',
@@ -396,48 +471,19 @@ function createGoogleSheetsAdapter(accessToken: string) {
         throw new Error(data.error?.message || `Error limpiando rango ${rangeA1}.`);
       }
     },
-    async formatCells(spreadsheetId: string, sheetId: number, updates: FormatUpdateItem[]) {
-      if (updates.length === 0) return;
+    async batchUpdateRequests(spreadsheetId: string, requests: Record<string, unknown>[]) {
+      if (requests.length === 0) return;
       const chunkSize = 2500;
-      for (let i = 0; i < updates.length; i += chunkSize) {
-        const chunk = updates.slice(i, i + chunkSize);
-        const requests = chunk.map((u) => {
-          const userEnteredFormat: Record<string, unknown> = {};
-          const fields: string[] = [];
-          if (u.format.backgroundColor) {
-            userEnteredFormat.backgroundColor = u.format.backgroundColor;
-            fields.push('userEnteredFormat.backgroundColor');
-          }
-          if (u.format.bold !== undefined) {
-            const isHeader = u.format.backgroundColor === HEADER_BG;
-            userEnteredFormat.textFormat = {
-              bold: u.format.bold,
-              foregroundColor: isHeader ? { red: 1, green: 1, blue: 1 } : { red: 0.06, green: 0.09, blue: 0.16 },
-            };
-            fields.push('userEnteredFormat.textFormat');
-          }
-          return {
-            repeatCell: {
-              range: {
-                sheetId,
-                startRowIndex: u.rowIndex,
-                endRowIndex: u.rowIndex + 1,
-                startColumnIndex: u.colIndex,
-                endColumnIndex: u.colIndex + 1,
-              },
-              cell: { userEnteredFormat },
-              fields: fields.join(','),
-            },
-          };
-        });
+      for (let i = 0; i < requests.length; i += chunkSize) {
+        const chunk = requests.slice(i, i + chunkSize);
         const res = await fetchGoogleWithRetry(`${baseUrl}/${spreadsheetId}:batchUpdate`, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ requests }),
+          body: JSON.stringify({ requests: chunk }),
         });
         if (!res.ok) {
           const data = await res.json();
-          throw new Error(data.error?.message || 'Error formateando celdas.');
+          throw new Error(data.error?.message || 'Error aplicando formato/filtros en Google Sheets.');
         }
       }
     },
@@ -446,32 +492,101 @@ function createGoogleSheetsAdapter(accessToken: string) {
 
 type SheetsAdapter = ReturnType<typeof createGoogleSheetsAdapter>;
 
-async function ensureTab(adapter: SheetsAdapter, spreadsheetId: string, rawTabName: string): Promise<SheetMetaItem> {
-  const cleanTitle = sanitizeTabName(rawTabName);
-  const meta = await adapter.getSpreadsheetMeta(spreadsheetId);
-  const existing = meta.sheets.find((s) => s.title.trim().toLowerCase() === cleanTitle.trim().toLowerCase());
-  if (existing) {
-    const firstRow = await adapter.readRange(spreadsheetId, `'${existing.title}'!A1:K1`);
-    if (!firstRow || firstRow.length === 0 || !firstRow[0] || firstRow[0].length === 0) {
-      await adapter.writeRange(spreadsheetId, `'${existing.title}'!A1:K1`, [LEDGER_HEADERS]);
-    }
-    return existing;
-  }
-  const created = await adapter.addTab(spreadsheetId, cleanTitle);
-  await adapter.writeRange(spreadsheetId, `'${created.title}'!A1:K1`, [LEDGER_HEADERS]);
-  await adapter.formatCells(
-    spreadsheetId,
-    created.sheetId,
-    LEDGER_HEADERS.map((_, colIndex) => ({
-      rowIndex: 0,
-      colIndex,
-      format: { backgroundColor: HEADER_BG, bold: true },
-    }))
-  );
-  return created;
+function buildRepeatCellRequest(
+  sheetId: number,
+  rowIndex: number,
+  colIndex: number,
+  backgroundColor: { red: number; green: number; blue: number },
+  bold: boolean,
+  isHeader = false,
+  customFgColor?: { red: number; green: number; blue: number }
+): Record<string, unknown> {
+  const foregroundColor = isHeader
+    ? { red: 1, green: 1, blue: 1 }
+    : customFgColor || { red: 0.06, green: 0.09, blue: 0.16 };
+  return {
+    repeatCell: {
+      range: {
+        sheetId,
+        startRowIndex: rowIndex,
+        endRowIndex: rowIndex + 1,
+        startColumnIndex: colIndex,
+        endColumnIndex: colIndex + 1,
+      },
+      cell: {
+        userEnteredFormat: {
+          backgroundColor,
+          textFormat: { bold, foregroundColor },
+        },
+      },
+      fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat',
+    },
+  };
 }
 
-async function fetchAllDrawTickets(supabaseAdmin: SupabaseClient, drawId: string): Promise<PaletTicketRow[]> {
+function evaluatePlayPrizeForSheet(
+  num1: string,
+  num2: string,
+  qty: number,
+  winningNumber: string | null | undefined,
+  settings: {
+    prize_first_second?: number | null;
+    prize_second_first?: number | null;
+    prize_second_third?: number | null;
+    prize_third_second?: number | null;
+  } | null
+): { prize: number; rule: string | null } {
+  const rawWin = String(winningNumber || '').trim();
+  if (!rawWin) return { prize: 0, rule: null };
+  const parts = rawWin.split('-').map((s) => s.trim());
+  const first = parts[0] ? parts[0].padStart(2, '0') : '';
+  const second = parts[1] ? parts[1].padStart(2, '0') : '';
+  const third = parts[2] ? parts[2].padStart(2, '0') : '';
+  const p1 = String(num1 || '').trim().padStart(2, '0');
+  const p2 = String(num2 || '').trim().padStart(2, '0');
+
+  let unitPrize = 0;
+  let rule: string | null = null;
+  if (first && second && p1 === first && p2 === second) {
+    unitPrize = Number(settings?.prize_first_second ?? 1000);
+    rule = '1ro+2do';
+  } else if (second && first && p1 === second && p2 === first) {
+    unitPrize = Number(settings?.prize_second_first ?? 1000);
+    rule = '2do+1ro';
+  } else if (second && third && p1 === second && p2 === third) {
+    unitPrize = Number(settings?.prize_second_third ?? 200);
+    rule = '2do+3ro';
+  } else if (third && second && p1 === third && p2 === second) {
+    unitPrize = Number(settings?.prize_third_second ?? 200);
+    rule = '3ro+2do';
+  }
+
+  return {
+    prize: unitPrize > 0 ? Number((unitPrize * Math.max(1, qty)).toFixed(2)) : 0,
+    rule,
+  };
+}
+
+async function ensureTab(
+  adapter: SheetsAdapter,
+  spreadsheetId: string,
+  rawTabName: string,
+  cachedMeta?: { title: string; sheets: SheetMetaItem[] }
+): Promise<{ tab: SheetMetaItem; isNew: boolean }> {
+  const cleanTitle = sanitizeTabName(rawTabName);
+  const meta = cachedMeta || (await adapter.getSpreadsheetMeta(spreadsheetId));
+  const existing = meta.sheets.find((s) => s.title.trim().toLowerCase() === cleanTitle.trim().toLowerCase());
+  if (existing) {
+    return { tab: existing, isNew: false };
+  }
+  const created = await adapter.addTab(spreadsheetId, cleanTitle);
+  meta.sheets.push(created);
+  return { tab: created, isNew: true };
+}
+
+async function fetchMonthPaletTickets(supabaseAdmin: SupabaseClient, monthKey: string): Promise<PaletTicketRow[]> {
+  const monthStart = `${monthKey}-01`;
+  const nextMonthStart = getNextMonthStartDate(monthKey);
   const allTickets: PaletTicketRow[] = [];
   let from = 0;
   const pageSize = 1000;
@@ -479,9 +594,10 @@ async function fetchAllDrawTickets(supabaseAdmin: SupabaseClient, drawId: string
   while (true) {
     const { data, error } = await supabaseAdmin
       .from('palet_tickets')
-      .select('id, ticket_number, vendor_id, client_name, client_identifier, date, created_at, status, is_simulation, palet_plays(id, numbers, num1, num2, quantity, amount)')
-      .eq('draw_id', drawId)
+      .select('id, ticket_number, draw_id, draw_name, vendor_id, client_name, client_identifier, date, created_at, status, is_simulation, palet_plays(id, numbers, num1, num2, quantity, amount)')
       .eq('is_simulation', false)
+      .gte('date', monthStart)
+      .lt('date', nextMonthStart)
       .order('created_at', { ascending: true })
       .range(from, from + pageSize - 1);
 
@@ -496,155 +612,519 @@ async function fetchAllDrawTickets(supabaseAdmin: SupabaseClient, drawId: string
   return allTickets;
 }
 
-async function syncTabFromDatabase(
+async function fetchAllActiveMonthKeys(supabaseAdmin: SupabaseClient): Promise<string[]> {
+  const monthSet = new Set<string>([getPanamaCurrentMonthKey()]);
+  let from = 0;
+  const pageSize = 1000;
+
+  while (true) {
+    const { data, error } = await supabaseAdmin
+      .from('palet_tickets')
+      .select('date')
+      .eq('is_simulation', false)
+      .order('date', { ascending: true })
+      .range(from, from + pageSize - 1);
+
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+
+    for (const row of data as Array<{ date?: string }>) {
+      const m = String(row.date || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(m)) monthSet.add(m);
+    }
+    if (data.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return Array.from(monthSet).sort();
+}
+
+async function syncMonthlyTabs(
   supabaseAdmin: SupabaseClient,
   adapter: SheetsAdapter,
   spreadsheetId: string,
-  drawId: string,
-  tabName: string
+  cachedMeta: { title: string; sheets: SheetMetaItem[] },
+  targetMonthKeys: string[],
+  cleanLegacy = false
 ) {
-  const tab = await ensureTab(adapter, spreadsheetId, tabName);
-  const tickets = await fetchAllDrawTickets(supabaseAdmin, drawId);
+  const uniqueMonths = Array.from(
+    new Set(targetMonthKeys.filter((m) => /^\d{4}-\d{2}$/.test(m)))
+  ).sort();
+  if (uniqueMonths.length === 0) uniqueMonths.push(getPanamaCurrentMonthKey());
 
-  const rows: Array<{ combo: string; isCancelled: boolean; values: (string | number)[] }> = [];
-  const validComboMap = new Map<string, { times: number; qty: number; usd: number; clients: Set<string> }>();
-  const runningTimes = new Map<string, number>();
+  const [{ data: draws }, { data: settings }] = await Promise.all([
+    supabaseAdmin.from('palet_draws').select('draw_id, is_enabled, sheet_tab_name, sheet_tab_id'),
+    supabaseAdmin.from('palet_settings').select('*').eq('id', 1).maybeSingle(),
+  ]);
 
-  for (const t of tickets) {
-    const timeStr = formatPanamaTime(t.created_at);
-    const dateStr = String(t.date || '').slice(0, 10);
-    const clientName = (t.client_name || '').trim()
-      ? t.client_name!.trim()
-      : t.client_identifier
-      ? `No registrado (${t.client_identifier})`
-      : t.ticket_number
-      ? `No registrado (#${t.ticket_number})`
-      : `No registrado (${String(t.id).split('-')[0].toUpperCase()})`;
-    const isCancelled = t.status === 'cancelled';
+  const drawLabelMap = new Map<string, string>();
+  const legacyTabNames = new Set<string>(['sheet1', 'hoja 1', 'hoja1', 'ventas palets', 'resumen palets']);
+  const legacyTabIds = new Set<number>();
 
-    for (const p of t.palet_plays || []) {
-      const qty = Math.max(1, Math.floor(Number(p.quantity) || Number(p.amount) || 1));
-      const unitPrice = 1.0;
-      const totalAmt = Number((qty * unitPrice).toFixed(2));
-      const combo = p.numbers || `${String(p.num1).padStart(2, '0')}-${String(p.num2).padStart(2, '0')}`;
-      const recordId = `${t.id}:${p.id}`;
+  for (const d of (draws || []) as Array<{
+    draw_id: string;
+    is_enabled: boolean;
+    sheet_tab_name?: string | null;
+    sheet_tab_id?: number | null;
+  }>) {
+    const label = sanitizeTabName(d.sheet_tab_name || d.draw_id);
+    drawLabelMap.set(d.draw_id, label);
+    if (d.sheet_tab_name) legacyTabNames.add(d.sheet_tab_name.trim().toLowerCase().replace(/\s+/g, ' '));
+    if (d.sheet_tab_id) legacyTabIds.add(Number(d.sheet_tab_id));
+  }
 
-      let accum = 0;
-      if (!isCancelled) {
-        accum = (runningTimes.get(combo) || 0) + 1;
-        runningTimes.set(combo, accum);
-        const agg = validComboMap.get(combo) || { times: 0, qty: 0, usd: 0, clients: new Set<string>() };
-        agg.times += 1;
-        agg.qty += qty;
-        agg.usd += totalAmt;
-        agg.clients.add(clientName);
-        validComboMap.set(combo, agg);
+  const enabledCount = (draws || []).filter((d: { is_enabled?: boolean }) => d.is_enabled).length;
+  const keepMonthlyIds = new Set<number>();
+
+  for (let mIdx = 0; mIdx < uniqueMonths.length; mIdx++) {
+    if (mIdx > 0) await new Promise((r) => setTimeout(r, 800));
+    const monthKey = uniqueMonths[mIdx];
+    const monthSuffix = formatMonthTabSuffix(monthKey);
+    const ventasTabName = `VENTAS ${monthSuffix}`;
+    const resumenTabName = `RESUMEN ${monthSuffix}`;
+    const monthStart = `${monthKey}-01`;
+    const nextMonthStart = getNextMonthStartDate(monthKey);
+
+    const [tickets, { data: resultsData }] = await Promise.all([
+      fetchMonthPaletTickets(supabaseAdmin, monthKey),
+      supabaseAdmin
+        .from('results')
+        .select('draw_id, date, winning_number')
+        .gte('date', monthStart)
+        .lt('date', nextMonthStart),
+    ]);
+
+    const resultsMap = new Map<string, string>();
+    for (const r of (resultsData || []) as Array<{ draw_id: string; date: string; winning_number: string }>) {
+      resultsMap.set(`${r.draw_id}::${String(r.date).slice(0, 10)}`, r.winning_number);
+    }
+
+    const ticketIds = tickets.map((t) => t.id);
+    const payoutMap = new Map<string, number>();
+    for (let i = 0; i < ticketIds.length; i += 200) {
+      const chunk = ticketIds.slice(i, i + 200);
+      const { data: pData } = await supabaseAdmin
+        .from('palet_payouts')
+        .select('ticket_id, amount')
+        .in('ticket_id', chunk);
+      for (const p of (pData || []) as Array<{ ticket_id: string; amount: number }>) {
+        payoutMap.set(p.ticket_id, (payoutMap.get(p.ticket_id) || 0) + Number(p.amount || 0));
+      }
+    }
+
+    const ventasTabRes = await ensureTab(adapter, spreadsheetId, ventasTabName, cachedMeta);
+    const resumenTabRes = await ensureTab(adapter, spreadsheetId, resumenTabName, cachedMeta);
+    const ventasTab = ventasTabRes.tab;
+    const resumenTab = resumenTabRes.tab;
+    keepMonthlyIds.add(ventasTab.sheetId);
+    keepMonthlyIds.add(resumenTab.sheetId);
+
+    const rows: Array<{
+      dayDrawComboKey: string;
+      isTwoOrMore: boolean;
+      hasPrize: boolean;
+      isCancelled: boolean;
+      values: (string | number)[];
+    }> = [];
+    const validComboMap = new Map<
+      string,
+      {
+        date: string;
+        drawLabel: string;
+        combo: string;
+        times: number;
+        qty: number;
+        usd: number;
+        prize: number;
+        clients: Set<string>;
+      }
+    >();
+    const runningTimes = new Map<string, number>();
+    let totalPrizesPaid = 0;
+
+    for (const t of tickets) {
+      const timeStr = formatPanamaTime(t.created_at);
+      const dateStr = String(t.date || '').slice(0, 10);
+      const drawLabel = drawLabelMap.get(t.draw_id) || t.draw_name || t.draw_id;
+      const clientName = (t.client_name || '').trim()
+        ? t.client_name!.trim()
+        : t.client_identifier
+        ? `No registrado (${t.client_identifier})`
+        : t.ticket_number
+        ? `No registrado (#${t.ticket_number})`
+        : `No registrado (${String(t.id).split('-')[0].toUpperCase()})`;
+      const isCancelled = t.status === 'cancelled';
+      const isPaidTicket = t.status === 'paid' || payoutMap.has(t.id);
+      if (!isCancelled && payoutMap.has(t.id)) {
+        totalPrizesPaid += Number(payoutMap.get(t.id) || 0);
+      }
+      const officialWinner = resultsMap.get(`${t.draw_id}::${dateStr}`);
+
+      // Consolidar jugadas duplicadas de la misma combinación dentro del mismo ticket en 1 solo renglón
+      const mergedPlays = new Map<string, { combo: string; n1: string; n2: string; qty: number }>();
+      for (const p of t.palet_plays || []) {
+        const qty = Math.max(1, Math.floor(Number(p.quantity) || Number(p.amount) || 1));
+        const combo = p.numbers || `${String(p.num1).padStart(2, '0')}-${String(p.num2).padStart(2, '0')}`;
+        const n1 = String(p.num1 || combo.split('-')[0] || '').padStart(2, '0');
+        const n2 = String(p.num2 || combo.split('-')[1] || '').padStart(2, '0');
+        const existingPlay = mergedPlays.get(combo);
+        if (existingPlay) {
+          existingPlay.qty += qty;
+        } else {
+          mergedPlays.set(combo, { combo, n1, n2, qty });
+        }
       }
 
-      rows.push({
-        combo,
-        isCancelled,
-        values: [
-          recordId,
-          dateStr,
-          timeStr,
-          clientName,
-          combo,
-          isCancelled ? 0 : accum,
-          qty,
-          unitPrice,
-          totalAmt,
-          t.vendor_id || 'Desconocido',
-          isCancelled ? 'ANULADA' : 'VALIDA',
-        ],
+      for (const mp of mergedPlays.values()) {
+        const qty = mp.qty;
+        const unitPrice = 1.0;
+        const totalAmt = Number((qty * unitPrice).toFixed(2));
+        const combo = mp.combo;
+        const recordId = `${t.id}:${combo}`;
+        const dayDrawComboKey = `${dateStr}::${t.draw_id}::${combo}`;
+
+        let accum = 0;
+        let playPrize = 0;
+        let prizeStatus = isCancelled ? 'ANULADA' : 'PENDIENTE RESULTADO';
+
+        if (!isCancelled) {
+          accum = (runningTimes.get(dayDrawComboKey) || 0) + qty;
+          runningTimes.set(dayDrawComboKey, accum);
+
+          if (officialWinner) {
+            const evalRes = evaluatePlayPrizeForSheet(mp.n1, mp.n2, qty, officialWinner, settings);
+            playPrize = evalRes.prize;
+            if (evalRes.prize > 0 && evalRes.rule) {
+              prizeStatus = isPaidTicket ? `PAGADO (${evalRes.rule})` : `GANADOR (${evalRes.rule})`;
+            } else {
+              prizeStatus = 'NO PREMIADO';
+            }
+          }
+
+          const agg = validComboMap.get(dayDrawComboKey) || {
+            date: dateStr,
+            drawLabel,
+            combo,
+            times: 0,
+            qty: 0,
+            usd: 0,
+            prize: 0,
+            clients: new Set<string>(),
+          };
+          agg.times += 1;
+          agg.qty += qty;
+          agg.usd += totalAmt;
+          agg.prize = Number((agg.prize + playPrize).toFixed(2));
+          agg.clients.add(clientName);
+          validComboMap.set(dayDrawComboKey, agg);
+        }
+
+        rows.push({
+          dayDrawComboKey,
+          isTwoOrMore: false,
+          hasPrize: playPrize > 0,
+          isCancelled,
+          values: [
+            recordId,
+            dateStr,
+            timeStr,
+            drawLabel,
+            clientName,
+            combo,
+            isCancelled ? 0 : accum,
+            qty,
+            unitPrice,
+            totalAmt,
+            t.vendor_id || 'Desconocido',
+            isCancelled ? 'ANULADA' : 'VALIDA',
+            playPrize,
+            prizeStatus,
+          ],
+        });
+      }
+    }
+
+    for (const r of rows) {
+      const agg = validComboMap.get(r.dayDrawComboKey);
+      r.isTwoOrMore = !r.isCancelled && Boolean(agg && (agg.qty >= 2 || agg.times >= 2));
+    }
+
+    const summaryEntries = Array.from(validComboMap.values())
+      .map((agg) => ({
+        date: agg.date,
+        drawLabel: agg.drawLabel,
+        combo: agg.combo,
+        times: agg.times,
+        qty: agg.qty,
+        usd: Number(agg.usd.toFixed(2)),
+        prize: Number(agg.prize.toFixed(2)),
+        net: Number((agg.usd - agg.prize).toFixed(2)),
+        clients: Array.from(agg.clients).join(', '),
+      }))
+      .sort((a, b) => {
+        const dCmp = b.date.localeCompare(a.date);
+        if (dCmp !== 0) return dCmp;
+        const lCmp = a.drawLabel.localeCompare(b.drawLabel);
+        if (lCmp !== 0) return lCmp;
+        return b.qty !== a.qty ? b.qty - a.qty : b.times - a.times;
+      });
+
+    const totalSales = summaryEntries.reduce((s, e) => s + e.qty, 0);
+    const totalUsd = Number(summaryEntries.reduce((s, e) => s + e.usd, 0).toFixed(2));
+    const totalPrizesWon = Number(summaryEntries.reduce((s, e) => s + e.prize, 0).toFixed(2));
+    const netBalance = Number((totalUsd - totalPrizesWon).toFixed(2));
+
+    const kpiBlock: (string | number)[][] = [
+      [`RESUMEN ${monthSuffix}`, ''],
+      ['Sorteos habilitados', enabledCount],
+      ['Palets vendidos ($1)', totalSales],
+      ['Combinaciones (Día+Sorteo)', summaryEntries.length],
+      ['Total Recaudado ($)', totalUsd],
+      ['Premios / Pérdida ($)', totalPrizesWon],
+      ['Premios Ya Pagados ($)', Number(totalPrizesPaid.toFixed(2))],
+      ['Balance Neto ($)', netBalance],
+      ['Actualización (Panamá)', formatPanamaDateTime(new Date())],
+    ];
+
+    await Promise.all([
+      adapter.ensureSheetRowCapacity(spreadsheetId, ventasTab.sheetId, ventasTab.rowCount, rows.length + 5),
+      adapter.ensureSheetRowCapacity(spreadsheetId, resumenTab.sheetId, resumenTab.rowCount, summaryEntries.length + 10),
+    ]);
+
+    const clearRanges: string[] = [];
+    if (!ventasTabRes.isNew) {
+      clearRanges.push(`'${ventasTab.title}'!A2:N${Math.max(ventasTab.rowCount, rows.length + 5)}`);
+    }
+    if (!resumenTabRes.isNew) {
+      clearRanges.push(`'${resumenTab.title}'!A2:J${Math.max(resumenTab.rowCount, summaryEntries.length + 10)}`);
+      clearRanges.push(`'${resumenTab.title}'!L1:M12`);
+    }
+    if (clearRanges.length > 0) {
+      await adapter.batchClearRanges(spreadsheetId, clearRanges);
+    }
+
+    const writeChunkSize = 3000;
+    const batchData: Array<{ range: string; values: (string | number)[][] }> = [
+      { range: `'${ventasTab.title}'!A1:N1`, values: [VENTAS_HEADERS] },
+      { range: `'${resumenTab.title}'!A1:J1`, values: [RESUMEN_HEADERS] },
+      { range: `'${resumenTab.title}'!L1:M${kpiBlock.length}`, values: kpiBlock },
+    ];
+
+    for (let i = 0; i < rows.length; i += writeChunkSize) {
+      const slice = rows.slice(i, i + writeChunkSize);
+      const startRow = 2 + i;
+      const endRow = startRow + slice.length - 1;
+      batchData.push({
+        range: `'${ventasTab.title}'!A${startRow}:N${endRow}`,
+        values: slice.map((r) => r.values),
       });
     }
-  }
 
-  const summaryEntries = Array.from(validComboMap.entries())
-    .map(([combo, agg]) => ({
-      combo,
-      times: agg.times,
-      qty: agg.qty,
-      usd: Number(agg.usd.toFixed(2)),
-      clients: Array.from(agg.clients).join(', '),
-    }))
-    .sort((a, b) => (b.times !== a.times ? b.times - a.times : b.qty - a.qty));
+    const summaryRows = summaryEntries.map((e) => {
+      const flags: string[] = [];
+      if (e.qty >= 2 || e.times >= 2) flags.push(`${Math.max(e.qty, e.times)} VENTAS`);
+      if (e.prize > 0) flags.push('PREMIADO');
+      return [
+        e.date,
+        e.drawLabel,
+        e.combo,
+        e.qty,
+        e.usd,
+        e.prize,
+        e.net,
+        e.times,
+        e.clients,
+        flags.join(' · '),
+      ];
+    });
+    for (let i = 0; i < summaryRows.length; i += writeChunkSize) {
+      const slice = summaryRows.slice(i, i + writeChunkSize);
+      const startRow = 2 + i;
+      const endRow = startRow + slice.length - 1;
+      batchData.push({
+        range: `'${resumenTab.title}'!A${startRow}:J${endRow}`,
+        values: slice,
+      });
+    }
 
-  const totalSales = summaryEntries.reduce((s, e) => s + e.times, 0);
-  const totalUsd = summaryEntries.reduce((s, e) => s + e.usd, 0);
+    for (let i = 0; i < batchData.length; i += 20) {
+      await adapter.batchWriteRanges(spreadsheetId, batchData.slice(i, i + 20));
+    }
 
-  const summaryBlock: (string | number)[][] = [
-    ['RESUMEN DEL SORTEO', tab.title, '', '', '', ''],
-    ['Total de ventas del sorteo', totalSales, '', '', '', ''],
-    ['Combinaciones diferentes vendidas', summaryEntries.length, '', '', '', ''],
-    ['Total recaudado', totalUsd, '', '', '', ''],
-    ['Última actualización (Panamá)', formatPanamaDateTime(new Date()), '', '', '', ''],
-    ['', '', '', '', '', ''],
-    ['Combinación Más Vendida', 'Veces Vendida', 'Cantidad Total', 'Total Recaudado', 'Clientes', 'Resaltado'],
-    ...summaryEntries.map((e) => [
-      e.combo,
-      e.times,
-      e.qty,
-      e.usd,
-      e.clients,
-      e.times >= 2 ? '2+ VENTAS' : '',
-    ]),
-  ];
-
-  // Ampliar capacidad dinámica si supera las filas actuales (evita límite 1,000 o 10,000)
-  const requiredRows = Math.max(rows.length + 2, summaryBlock.length + 2);
-  await adapter.ensureSheetRowCapacity(spreadsheetId, tab.sheetId, tab.rowCount, requiredRows);
-
-  // Limpiar rangos completos dinámicos (sin truncar después de 10,000 filas)
-  const clearEndRow = Math.max(tab.rowCount, requiredRows);
-  await adapter.clearRange(spreadsheetId, `'${tab.title}'!A2:K${clearEndRow}`);
-  await adapter.clearRange(spreadsheetId, `'${tab.title}'!M1:R${clearEndRow}`);
-
-  // Escribir en bloques seguros si supera miles de registros
-  const writeChunkSize = 3000;
-  for (let i = 0; i < rows.length; i += writeChunkSize) {
-    const slice = rows.slice(i, i + writeChunkSize);
-    const startRow = 2 + i;
-    const endRow = startRow + slice.length - 1;
-    await adapter.writeRange(
-      spreadsheetId,
-      `'${tab.title}'!A${startRow}:K${endRow}`,
-      slice.map((r) => r.values)
+    const batchRequests: Record<string, unknown>[] = [];
+    for (let col = 0; col < VENTAS_HEADERS.length; col++) {
+      batchRequests.push(buildRepeatCellRequest(ventasTab.sheetId, 0, col, HEADER_BG, true, true));
+    }
+    for (let col = 0; col < RESUMEN_HEADERS.length; col++) {
+      batchRequests.push(buildRepeatCellRequest(resumenTab.sheetId, 0, col, HEADER_BG, true, true));
+    }
+    batchRequests.push(buildRepeatCellRequest(resumenTab.sheetId, 0, 11, HEADER_BG, true, true));
+    batchRequests.push(buildRepeatCellRequest(resumenTab.sheetId, 0, 12, HEADER_BG, true, true));
+    batchRequests.push(
+      buildRepeatCellRequest(
+        resumenTab.sheetId,
+        7,
+        12,
+        netBalance >= 0 ? GREEN_BG : RED_BG,
+        true,
+        false,
+        netBalance >= 0 ? { red: 0.08, green: 0.5, blue: 0.24 } : { red: 0.6, green: 0.11, blue: 0.11 }
+      )
     );
-  }
 
-  for (let i = 0; i < summaryBlock.length; i += writeChunkSize) {
-    const slice = summaryBlock.slice(i, i + writeChunkSize);
-    const startRow = 1 + i;
-    const endRow = startRow + slice.length - 1;
-    await adapter.writeRange(spreadsheetId, `'${tab.title}'!M${startRow}:R${endRow}`, slice);
-  }
+    batchRequests.push(
+      {
+        updateSheetProperties: {
+          properties: { sheetId: ventasTab.sheetId, gridProperties: { frozenRowCount: 1 } },
+          fields: 'gridProperties.frozenRowCount',
+        },
+      },
+      {
+        updateSheetProperties: {
+          properties: { sheetId: resumenTab.sheetId, gridProperties: { frozenRowCount: 1 } },
+          fields: 'gridProperties.frozenRowCount',
+        },
+      },
+      {
+        setBasicFilter: {
+          filter: {
+            range: {
+              sheetId: ventasTab.sheetId,
+              startRowIndex: 0,
+              endRowIndex: Math.max(rows.length + 1, 2),
+              startColumnIndex: 0,
+              endColumnIndex: VENTAS_HEADERS.length,
+            },
+          },
+        },
+      },
+      {
+        setBasicFilter: {
+          filter: {
+            range: {
+              sheetId: resumenTab.sheetId,
+              startRowIndex: 0,
+              endRowIndex: Math.max(summaryRows.length + 1, 2),
+              startColumnIndex: 0,
+              endColumnIndex: RESUMEN_HEADERS.length,
+            },
+          },
+        },
+      },
+      {
+        repeatCell: {
+          range: {
+            sheetId: ventasTab.sheetId,
+            startRowIndex: 1,
+            endRowIndex: Math.max(ventasTab.rowCount, rows.length + 5),
+            startColumnIndex: 0,
+            endColumnIndex: VENTAS_HEADERS.length,
+          },
+          cell: {
+            userEnteredFormat: {
+              backgroundColor: WHITE_BG,
+              textFormat: { bold: false, foregroundColor: { red: 0.06, green: 0.09, blue: 0.16 } },
+            },
+          },
+          fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat',
+        },
+      },
+      {
+        repeatCell: {
+          range: {
+            sheetId: resumenTab.sheetId,
+            startRowIndex: 1,
+            endRowIndex: Math.max(resumenTab.rowCount, summaryEntries.length + 10),
+            startColumnIndex: 0,
+            endColumnIndex: RESUMEN_HEADERS.length,
+          },
+          cell: {
+            userEnteredFormat: {
+              backgroundColor: WHITE_BG,
+              textFormat: { bold: false, foregroundColor: { red: 0.06, green: 0.09, blue: 0.16 } },
+            },
+          },
+          fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat',
+        },
+      }
+    );
 
-  const formatUpdates: FormatUpdateItem[] = [];
-  rows.forEach((r, idx) => {
-    const agg = validComboMap.get(r.combo);
-    const isYellow = !r.isCancelled && Boolean(agg && agg.times >= 2);
-    formatUpdates.push({
-      rowIndex: idx + 1,
-      colIndex: 4,
-      format: { backgroundColor: isYellow ? YELLOW_BG : WHITE_BG, bold: isYellow },
+    rows.forEach((r, idx) => {
+      if (r.isCancelled) {
+        const cancelFg = { red: 0.78, green: 0.13, blue: 0.13 };
+        batchRequests.push({
+          repeatCell: {
+            range: {
+              sheetId: ventasTab.sheetId,
+              startRowIndex: idx + 1,
+              endRowIndex: idx + 2,
+              startColumnIndex: 0,
+              endColumnIndex: VENTAS_HEADERS.length,
+            },
+            cell: {
+              userEnteredFormat: {
+                backgroundColor: WHITE_BG,
+                textFormat: { bold: false, foregroundColor: cancelFg },
+              },
+            },
+            fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat',
+          },
+        });
+        batchRequests.push(buildRepeatCellRequest(ventasTab.sheetId, idx + 1, 11, WHITE_BG, true, false, cancelFg));
+        batchRequests.push(buildRepeatCellRequest(ventasTab.sheetId, idx + 1, 13, WHITE_BG, true, false, cancelFg));
+        return;
+      }
+      if (r.isTwoOrMore) {
+        batchRequests.push(buildRepeatCellRequest(ventasTab.sheetId, idx + 1, 5, YELLOW_BG, true));
+      }
+      if (r.hasPrize) {
+        const lossFg = { red: 0.6, green: 0.11, blue: 0.11 };
+        batchRequests.push(buildRepeatCellRequest(ventasTab.sheetId, idx + 1, 12, RED_BG, true, false, lossFg));
+        batchRequests.push(buildRepeatCellRequest(ventasTab.sheetId, idx + 1, 13, RED_BG, true, false, lossFg));
+      }
     });
-  });
 
-  summaryEntries.forEach((e, idx) => {
-    formatUpdates.push({
-      rowIndex: 7 + idx,
-      colIndex: 12,
-      format: { backgroundColor: e.times >= 2 ? YELLOW_BG : WHITE_BG, bold: e.times >= 2 },
+    summaryEntries.forEach((e, idx) => {
+      const lossFg = { red: 0.6, green: 0.11, blue: 0.11 };
+      const winFg = { red: 0.08, green: 0.5, blue: 0.24 };
+      if (e.qty >= 2 || e.times >= 2) {
+        batchRequests.push(buildRepeatCellRequest(resumenTab.sheetId, idx + 1, 2, YELLOW_BG, true));
+        batchRequests.push(buildRepeatCellRequest(resumenTab.sheetId, idx + 1, 9, YELLOW_BG, true));
+      }
+      if (e.prize > 0) {
+        batchRequests.push(buildRepeatCellRequest(resumenTab.sheetId, idx + 1, 5, RED_BG, true, false, lossFg));
+      }
+      if (e.net < 0) {
+        batchRequests.push(buildRepeatCellRequest(resumenTab.sheetId, idx + 1, 6, RED_BG, true, false, lossFg));
+      } else {
+        batchRequests.push(buildRepeatCellRequest(resumenTab.sheetId, idx + 1, 6, WHITE_BG, true, false, winFg));
+      }
     });
-  });
 
-  await adapter.formatCells(spreadsheetId, tab.sheetId, formatUpdates);
-  await supabaseAdmin
-    .from('palet_draws')
-    .update({ sheet_tab_id: tab.sheetId, sheet_tab_name: tab.title })
-    .eq('draw_id', drawId);
+    if (cleanLegacy && mIdx === uniqueMonths.length - 1) {
+      const deletedLegacyIds: number[] = [];
+      for (const s of cachedMeta.sheets) {
+        if (keepMonthlyIds.has(s.sheetId)) continue;
+        const normTitle = s.title.trim().toLowerCase().replace(/\s+/g, ' ');
+        if (/^(ventas|resumen)\s+[a-z]{3}\s+\d{4}$/i.test(normTitle)) continue;
+        if (
+          legacyTabIds.has(s.sheetId) ||
+          legacyTabNames.has(normTitle) ||
+          /^(hoja|sheet)\s*\d+$/i.test(normTitle)
+        ) {
+          batchRequests.push({ deleteSheet: { sheetId: s.sheetId } });
+          deletedLegacyIds.push(s.sheetId);
+        }
+      }
+      await adapter.batchUpdateRequests(spreadsheetId, batchRequests);
+      if (deletedLegacyIds.length > 0) {
+        cachedMeta.sheets = cachedMeta.sheets.filter((s) => !deletedLegacyIds.includes(s.sheetId));
+        await supabaseAdmin.from('palet_draws').update({ sheet_tab_id: null }).in('sheet_tab_id', deletedLegacyIds);
+      }
+    } else {
+      await adapter.batchUpdateRequests(spreadsheetId, batchRequests);
+    }
+  }
 }
 
 Deno.serve(async (req) => {
@@ -687,14 +1167,17 @@ Deno.serve(async (req) => {
       const serviceAccountJson = body.serviceAccountJson ? String(body.serviceAccountJson) : '';
       const oauthCodeOrRefreshToken = body.oauthCodeOrRefreshToken ? String(body.oauthCodeOrRefreshToken) : null;
       const documentName = String(body.documentName || 'CONTROL GENERAL DE PALETS').trim();
-      const spreadsheetId = String(body.spreadsheetId || '').trim();
+      const rawSpreadsheetId = String(body.spreadsheetId || '').trim();
+      const urlMatch = rawSpreadsheetId.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/i);
+      const normalizedBodyId = urlMatch?.[1] ? urlMatch[1] : rawSpreadsheetId;
 
-      const { data: existingSecret } = await supabaseAdmin
-        .schema('private')
-        .from('palet_sheets_secrets')
-        .select('credentials_json, oauth_refresh_token')
-        .eq('id', 1)
-        .maybeSingle();
+      const [{ data: existingCfg }, { data: existingSecret, error: secretReadErr }] = await Promise.all([
+        supabaseAdmin.from('palet_sheets_config').select('spreadsheet_id, spreadsheet_url').eq('id', 1).maybeSingle(),
+        supabaseAdmin.schema('private').from('palet_sheets_secrets').select('credentials_json, oauth_refresh_token').eq('id', 1).maybeSingle(),
+      ]);
+      if (secretReadErr) {
+        throw new Error(`Error accediendo a private.palet_sheets_secrets: ${secretReadErr.message}`);
+      }
 
       let parsedCreds: SecretsRecord['credentials_json'] = null;
       let accountEmail: string | null = null;
@@ -712,7 +1195,7 @@ Deno.serve(async (req) => {
         ? (oauthCodeOrRefreshToken || existingSecret?.oauth_refresh_token || null)
         : null;
 
-      await supabaseAdmin.schema('private').from('palet_sheets_secrets').upsert({
+      const { error: secretUpsertErr } = await supabaseAdmin.schema('private').from('palet_sheets_secrets').upsert({
         id: 1,
         auth_mode: authMode,
         credentials_json: parsedCreds,
@@ -720,40 +1203,57 @@ Deno.serve(async (req) => {
         updated_at: new Date().toISOString(),
         updated_by: actor.username,
       });
-
-      const { accessToken, accountEmail: resolvedEmail } = await getGoogleAccessToken({
-        auth_mode: authMode,
-        credentials_json: parsedCreds,
-        oauth_refresh_token: resolvedRefreshToken,
-      });
-      const adapter = createGoogleSheetsAdapter(accessToken);
-
-      let finalSpreadsheetId = spreadsheetId;
-      let finalUrl = finalSpreadsheetId ? `https://docs.google.com/spreadsheets/d/${finalSpreadsheetId}` : '';
-
-      if (!finalSpreadsheetId) {
-        const created = await adapter.createSpreadsheet(documentName);
-        finalSpreadsheetId = created.spreadsheetId;
-        finalUrl = created.spreadsheetUrl;
-      } else {
-        await adapter.getSpreadsheetMeta(finalSpreadsheetId);
+      if (secretUpsertErr) {
+        throw new Error(`Error guardando credenciales en private.palet_sheets_secrets: ${secretUpsertErr.message}`);
       }
 
-      await supabaseAdmin.from('palet_sheets_config').update({
-        document_name: documentName,
-        spreadsheet_id: finalSpreadsheetId,
-        spreadsheet_url: finalUrl,
-        connected_account_email: resolvedEmail || accountEmail,
-        connection_status: 'connected',
-        last_error: null,
-        updated_at: new Date().toISOString(),
-        updated_by: actor.username,
-      }).eq('id', 1);
+      let finalSpreadsheetId = normalizedBodyId || String(existingCfg?.spreadsheet_id || '').trim();
+      let finalUrl = finalSpreadsheetId
+        ? `https://docs.google.com/spreadsheets/d/${finalSpreadsheetId}`
+        : String(existingCfg?.spreadsheet_url || '').trim();
 
-      return new Response(
-        JSON.stringify({ success: true, spreadsheetId: finalSpreadsheetId, spreadsheetUrl: finalUrl }),
-        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+      try {
+        const { accessToken, accountEmail: resolvedEmail } = await getGoogleAccessToken({
+          auth_mode: authMode,
+          credentials_json: parsedCreds,
+          oauth_refresh_token: resolvedRefreshToken,
+        });
+        const adapter = createGoogleSheetsAdapter(accessToken);
+
+        if (!finalSpreadsheetId) {
+          const created = await adapter.createSpreadsheet(documentName);
+          finalSpreadsheetId = created.spreadsheetId;
+          finalUrl = created.spreadsheetUrl;
+        } else {
+          await adapter.getSpreadsheetMeta(finalSpreadsheetId);
+        }
+
+        await supabaseAdmin.from('palet_sheets_config').update({
+          document_name: documentName,
+          spreadsheet_id: finalSpreadsheetId,
+          spreadsheet_url: finalUrl,
+          connected_account_email: resolvedEmail || accountEmail,
+          connection_status: 'connected',
+          last_error: null,
+          updated_at: new Date().toISOString(),
+          updated_by: actor.username,
+        }).eq('id', 1);
+
+        return new Response(
+          JSON.stringify({ success: true, spreadsheetId: finalSpreadsheetId, spreadsheetUrl: finalUrl }),
+          { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      } catch (googleErr: unknown) {
+        const gMsg = googleErr instanceof Error ? googleErr.message : String(googleErr);
+        await supabaseAdmin.from('palet_sheets_config').update({
+          connected_account_email: accountEmail,
+          connection_status: 'error',
+          last_error: gMsg,
+          updated_at: new Date().toISOString(),
+          updated_by: actor.username,
+        }).eq('id', 1);
+        throw googleErr;
+      }
     }
 
     // Autenticar full_resync (solo Admin autorizado) y process_queue (servidor o usuario autenticado)
@@ -783,10 +1283,21 @@ Deno.serve(async (req) => {
       }
     }
 
-    const [{ data: config }, { data: secrets }] = await Promise.all([
+    const [{ data: config }, { data: secrets, error: secretsReadErr }] = await Promise.all([
       supabaseAdmin.from('palet_sheets_config').select('*').eq('id', 1).maybeSingle(),
       supabaseAdmin.schema('private').from('palet_sheets_secrets').select('*').eq('id', 1).maybeSingle(),
     ]);
+    if (secretsReadErr) {
+      const errMsg = `Error leyendo private.palet_sheets_secrets: ${secretsReadErr.message}`;
+      await supabaseAdmin.from('palet_sheets_config').update({
+        connection_status: 'pending_credentials',
+        last_error: errMsg,
+      }).eq('id', 1);
+      return new Response(
+        JSON.stringify({ success: false, status: 'pending_credentials', error: errMsg }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
 
     if (action === 'process_queue' && config && config.auto_sync_enabled === false && body.manual !== true) {
       return new Response(
@@ -819,38 +1330,70 @@ Deno.serve(async (req) => {
     }
 
     const adapter = createGoogleSheetsAdapter(accessToken);
+    const cachedMeta = await adapter.getSpreadsheetMeta(config.spreadsheet_id);
 
     if (action === 'full_resync') {
-      const { data: draws } = await supabaseAdmin.from('palet_draws').select('*');
-      const targetDraws = body.drawId
-        ? (draws || []).filter((d: { draw_id: string }) => d.draw_id === body.drawId)
-        : (draws || []).filter((d: { is_enabled: boolean }) => d.is_enabled);
+      try {
+        const allMonths = await fetchAllActiveMonthKeys(supabaseAdmin);
+        await syncMonthlyTabs(supabaseAdmin, adapter, config.spreadsheet_id, cachedMeta, allMonths, true);
 
-      let syncedDraws = 0;
-      for (const d of targetDraws) {
-        const { data: locked } = await supabaseAdmin.rpc('acquire_palet_draw_lock', {
-          p_draw_id: d.draw_id,
-          p_lock_seconds: 120,
+        await supabaseAdmin
+          .from('palet_sheets_sync_queue')
+          .update({
+            status: 'synced',
+            locked_at: null,
+            synced_at: new Date().toISOString(),
+            last_error: null,
+          })
+          .in('status', ['pending', 'failed']);
+
+        await supabaseAdmin.from('palet_sheets_config').update({
+          connection_status: 'connected',
+          last_sync_at: new Date().toISOString(),
+          last_error: null,
+        }).eq('id', 1);
+
+        return new Response(JSON.stringify({ success: true, syncedDraws: allMonths.length, mode: 'monthly' }), {
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
-        if (!locked) continue;
-
-        try {
-          await syncTabFromDatabase(supabaseAdmin, adapter, config.spreadsheet_id, d.draw_id, d.sheet_tab_name);
-          syncedDraws++;
-        } finally {
-          await supabaseAdmin.rpc('release_palet_draw_lock', { p_draw_id: d.draw_id });
-        }
+      } catch (resyncErr: unknown) {
+        const rMsg = resyncErr instanceof Error ? resyncErr.message : String(resyncErr);
+        await supabaseAdmin.from('palet_sheets_config').update({
+          connection_status: 'error',
+          last_error: rMsg,
+        }).eq('id', 1);
+        throw resyncErr;
       }
+    }
 
+    if (action === 'sync_month') {
+      if (config.auto_sync_enabled === false && body.manual !== true) {
+        return new Response(
+          JSON.stringify({ success: true, skipped: 'auto_sync_disabled' }),
+          { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      const reqMonth = /^\d{4}-\d{2}$/.test(String(body.monthKey || ''))
+        ? String(body.monthKey)
+        : getPanamaCurrentMonthKey();
+      await syncMonthlyTabs(supabaseAdmin, adapter, config.spreadsheet_id, cachedMeta, [reqMonth], false);
       await supabaseAdmin.from('palet_sheets_config').update({
         connection_status: 'connected',
         last_sync_at: new Date().toISOString(),
         last_error: null,
       }).eq('id', 1);
+      return new Response(
+        JSON.stringify({ success: true, monthKey: reqMonth, mode: 'monthly' }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
 
-      return new Response(JSON.stringify({ success: true, syncedDraws }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+    if (body.manual === true) {
+      await supabaseAdmin
+        .from('palet_sheets_sync_queue')
+        .update({ next_retry_at: new Date().toISOString() })
+        .in('status', ['pending', 'failed'])
+        .lt('attempts', 15);
     }
 
     // Adquisición atómica de lote bloqueado por sorteo (FOR UPDATE SKIP LOCKED en BD)
@@ -861,66 +1404,81 @@ Deno.serve(async (req) => {
 
     const items = (claimedItems || []) as Array<{
       id: string;
+      ticket_id?: string | null;
       draw_id: string | null;
       attempts: number;
-      payload?: { sheet_tab_name?: string };
+      payload?: { sheet_tab_name?: string; date?: string };
     }>;
 
-    const syncedDrawsMap = new Map<string, boolean>();
-    const failedDrawsMap = new Map<string, string>();
     const lockedDrawIds = new Set<string>();
+    const ticketIdsForMonths: string[] = [];
+    for (const item of items) {
+      if (item.draw_id) lockedDrawIds.add(item.draw_id);
+      if (item.ticket_id) ticketIdsForMonths.push(item.ticket_id);
+    }
+
     let syncedCount = 0;
     let failedCount = 0;
 
-    try {
-      for (const item of items) {
-        if (item.draw_id) lockedDrawIds.add(item.draw_id);
-        try {
-          if (item.draw_id && failedDrawsMap.has(item.draw_id)) {
-            throw new Error(failedDrawsMap.get(item.draw_id)!);
+    if (items.length > 0) {
+      try {
+        const monthSet = new Set<string>();
+        for (const item of items) {
+          const pDate = String(item.payload?.date || '').slice(0, 7);
+          if (/^\d{4}-\d{2}$/.test(pDate)) monthSet.add(pDate);
+        }
+        if (ticketIdsForMonths.length > 0) {
+          const { data: tDates } = await supabaseAdmin
+            .from('palet_tickets')
+            .select('date')
+            .in('id', ticketIdsForMonths);
+          for (const td of (tDates || []) as Array<{ date?: string }>) {
+            const m = String(td.date || '').slice(0, 7);
+            if (/^\d{4}-\d{2}$/.test(m)) monthSet.add(m);
           }
-          if (item.draw_id && !syncedDrawsMap.has(item.draw_id)) {
-            const { data: drawCfg } = await supabaseAdmin
-              .from('palet_draws')
-              .select('sheet_tab_name')
-              .eq('draw_id', item.draw_id)
-              .maybeSingle();
+        }
+        if (monthSet.size === 0) monthSet.add(getPanamaCurrentMonthKey());
 
-            const tabName = drawCfg?.sheet_tab_name || item.payload?.sheet_tab_name || item.draw_id;
-            try {
-              await syncTabFromDatabase(supabaseAdmin, adapter, config.spreadsheet_id, item.draw_id, tabName);
-              syncedDrawsMap.set(item.draw_id, true);
-            } catch (drawErr: unknown) {
-              const drawErrMsg = drawErr instanceof Error ? drawErr.message : String(drawErr);
-              failedDrawsMap.set(item.draw_id, drawErrMsg);
-              throw drawErr;
-            }
-          }
-
-          await supabaseAdmin.from('palet_sheets_sync_queue').update({
+        await syncMonthlyTabs(
+          supabaseAdmin,
+          adapter,
+          config.spreadsheet_id,
+          cachedMeta,
+          Array.from(monthSet),
+          false
+        );
+        const itemIds = items.map((i) => i.id);
+        await supabaseAdmin
+          .from('palet_sheets_sync_queue')
+          .update({
             status: 'synced',
             locked_at: null,
             synced_at: new Date().toISOString(),
             last_error: null,
-          }).eq('id', item.id);
-          syncedCount++;
-        } catch (itemErr: unknown) {
-          failedCount++;
+          })
+          .in('id', itemIds);
+        syncedCount = items.length;
+      } catch (batchErr: unknown) {
+        failedCount = items.length;
+        const errMessage = batchErr instanceof Error ? batchErr.message : String(batchErr);
+        for (const item of items) {
           const nextAttempts = (item.attempts || 0) + 1;
           const backoffMinutes = Math.min(60, Math.pow(2, nextAttempts));
-          const errMessage = itemErr instanceof Error ? itemErr.message : String(itemErr);
-          await supabaseAdmin.from('palet_sheets_sync_queue').update({
-            status: 'failed',
-            locked_at: null,
-            attempts: nextAttempts,
-            next_retry_at: new Date(Date.now() + backoffMinutes * 60000).toISOString(),
-            last_error: errMessage,
-          }).eq('id', item.id);
+          await supabaseAdmin
+            .from('palet_sheets_sync_queue')
+            .update({
+              status: 'failed',
+              locked_at: null,
+              attempts: nextAttempts,
+              next_retry_at: new Date(Date.now() + backoffMinutes * 60000).toISOString(),
+              last_error: errMessage,
+            })
+            .eq('id', item.id);
         }
-      }
-    } finally {
-      for (const dId of lockedDrawIds) {
-        await supabaseAdmin.rpc('release_palet_draw_lock', { p_draw_id: dId });
+      } finally {
+        for (const dId of lockedDrawIds) {
+          await supabaseAdmin.rpc('release_palet_draw_lock', { p_draw_id: dId });
+        }
       }
     }
 

@@ -202,42 +202,57 @@ export default function VendorLayout() {
         style={{ paddingLeft: 'var(--app-safe-left, 0px)' }}
       >
         <div
-          className={`flex-none px-5 pb-3.5 flex justify-between items-center border-b ${isDarkMode ? 'border-slate-800' : 'border-gray-200'}`}
-          style={{ paddingTop: 'calc(0.9rem + var(--app-safe-top, 0px))' }}
+          className={`flex-none flex justify-between items-center border-b ${isDarkMode ? 'border-slate-800' : 'border-gray-200'}`}
+          style={{
+            paddingTop: 'calc(1rem + var(--app-safe-top, 0px))',
+            paddingRight: '1.25rem',
+            paddingBottom: '0.9rem',
+            paddingLeft: '1.25rem',
+          }}
         >
-          <h2 className={`text-lg font-bold tracking-widest ${isDarkMode ? 'text-teal-400' : 'text-teal-600'}`}>MENÚ</h2>
-          <button onClick={closeDrawer} className={`${isDarkMode ? 'text-gray-400 active:text-white' : 'text-gray-500 active:text-gray-900'} p-2`} aria-label="Cerrar menú">
+          <h2 className={`text-lg font-bold tracking-widest ${isDarkMode ? 'text-teal-400' : 'text-teal-600'}`} style={{ margin: 0 }}>MENÚ</h2>
+          <button onClick={closeDrawer} className={`${isDarkMode ? 'text-gray-400 active:text-white' : 'text-gray-500 active:text-gray-900'}`} style={{ padding: '0.45rem' }} aria-label="Cerrar menú">
             <X size={22} />
           </button>
         </div>
 
         {/* MODO VENTA - dentro del drawer */}
         {(store.currentUser?.saleModeAccess === 'Ambos' || !store.currentUser?.saleModeAccess) && (
-          <div className={`flex-none px-5 py-2.5 border-b ${isDarkMode ? 'border-slate-800' : 'border-gray-200'}`}>
-            <p className={`text-[11px] uppercase tracking-wider mb-1.5 font-bold ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>Modo de Venta</p>
+          <div
+            className={`flex-none border-b ${isDarkMode ? 'border-slate-800' : 'border-gray-200'}`}
+            style={{ padding: '0.85rem 1.25rem' }}
+          >
+            <p className={`text-[11px] uppercase tracking-wider font-bold ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`} style={{ marginBottom: '0.5rem' }}>Modo de Venta</p>
             <button
               onClick={() => {
                 const currentRounded = Math.round(store.saleMode * 100);
                 const newMode = currentRounded === 20 ? 0.25 : 0.20;
                 store.setSaleMode(newMode);
               }}
-              className={`w-full flex items-center justify-between px-3.5 py-2 rounded-lg font-bold text-sm border transition-colors ${
+              className={`w-full flex items-center justify-between rounded-xl font-bold text-sm border transition-colors ${
                 Math.round(store.saleMode * 100) === 25
                   ? 'bg-purple-900 border-purple-500 text-purple-200 shadow-[0_0_10px_rgba(168,85,247,0.3)]'
                   : isDarkMode
                     ? 'bg-slate-800 border-gray-600 text-teal-400'
                     : 'bg-gray-100 border-gray-300 text-teal-600'
               }`}
+              style={{ padding: '0.6rem 0.9rem' }}
             >
               <span>MODO: ${store.saleMode.toFixed(2)}</span>
-              <span className={`text-xs px-2 py-0.5 rounded font-black ${Math.round(store.saleMode * 100) === 25 ? 'bg-purple-700 text-purple-100' : 'bg-teal-900/50 text-teal-300'}`}>
+              <span
+                className={`text-xs rounded font-black ${Math.round(store.saleMode * 100) === 25 ? 'bg-purple-700 text-purple-100' : 'bg-teal-900/50 text-teal-300'}`}
+                style={{ padding: '0.15rem 0.5rem' }}
+              >
                 {Math.round(store.saleMode * 100) === 25 ? 'ACTIVO' : 'CAMBIAR'}
               </span>
             </button>
           </div>
         )}
 
-        <div className="flex-1 min-h-0 py-2.5 flex flex-col gap-1.5 overflow-y-auto overscroll-contain touch-pan-y">
+        <div
+          className="flex-1 min-h-0 flex flex-col overflow-y-auto overscroll-contain touch-pan-y"
+          style={{ padding: '1.25rem 0.875rem', gap: '0.875rem' }}
+        >
           {menuItems.map((item, index) => {
             const isActive = location.pathname === item.path;
             return (
@@ -246,15 +261,16 @@ export default function VendorLayout() {
                 onClick={() => {
                    navigate(item.path);
                 }}
-                className={`w-full flex items-center gap-4 px-5 py-2.5 rounded-r-full transition-colors border-l-4 shrink-0 ${
+                className={`w-full flex items-center rounded-xl transition-colors border-l-4 shrink-0 ${
                   isActive 
                     ? isDarkMode 
-                      ? 'border-teal-500 bg-teal-900/40 text-teal-300 font-black shadow-lg shadow-teal-900/20' 
+                      ? 'border-teal-500 bg-teal-900/45 text-teal-300 font-black shadow-lg shadow-teal-900/20' 
                       : 'border-teal-600 bg-teal-50 text-teal-800 font-black shadow-sm'
                     : isDarkMode
-                      ? 'border-transparent text-gray-300 active:bg-slate-800'
-                      : 'border-transparent text-gray-700 active:bg-gray-100'
+                      ? 'border-transparent bg-slate-800/45 text-gray-200 active:bg-slate-800'
+                      : 'border-transparent bg-slate-50 text-gray-700 active:bg-gray-100 border border-slate-100'
                 }`}
+                style={{ padding: '0.875rem 1rem', gap: '1rem' }}
               >
                 <item.icon size={22} className={`shrink-0 ${isActive ? (isDarkMode ? "text-teal-400" : "text-teal-600") : (isDarkMode ? "text-gray-400" : "text-gray-500")}`} />
                 <span className={`text-base leading-snug text-left ${isActive ? 'font-black' : 'font-medium'}`}>
@@ -267,23 +283,31 @@ export default function VendorLayout() {
         
         {/* FOOTER DEL DRAWER: Tema + Cerrar Sesión (con safe-area inferior para Android 3 botones/gestos) */}
         <div
-          className={`flex-none p-3.5 border-t ${isDarkMode ? 'border-slate-800' : 'border-gray-200'} flex flex-col gap-2`}
-          style={{ paddingBottom: 'calc(0.9rem + var(--app-safe-bottom, 0px))' }}
+          className={`flex-none border-t ${isDarkMode ? 'border-slate-800' : 'border-gray-200'} flex flex-col`}
+          style={{
+            padding: '1rem',
+            paddingBottom: 'calc(1rem + var(--app-safe-bottom, 0px))',
+            gap: '0.75rem',
+          }}
         >
           {/* TOGGLE OSCURO/CLARO */}
           <button
             onClick={() => setIsDarkMode(!isDarkMode)}
-            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg border font-bold text-sm transition-colors ${
+            className={`w-full flex items-center justify-between rounded-lg border font-bold text-sm transition-colors ${
               isDarkMode
                 ? 'bg-slate-800 border-slate-700 text-yellow-300 active:bg-slate-700'
                 : 'bg-yellow-50 border-yellow-200 text-yellow-700 active:bg-yellow-100'
             }`}
+            style={{ padding: '0.7rem 0.9rem' }}
           >
-            <div className="flex items-center gap-2">
+            <div className="flex items-center" style={{ gap: '0.5rem' }}>
               {isDarkMode ? <Moon size={18} className="text-blue-400" /> : <Sun size={18} className="text-yellow-500" />}
               <span>{isDarkMode ? 'Modo Oscuro' : 'Modo Claro'}</span>
             </div>
-            <span className={`text-xs px-2 py-0.5 rounded font-black ${isDarkMode ? 'bg-blue-900/50 text-blue-300' : 'bg-yellow-200 text-yellow-700'}`}>
+            <span
+              className={`text-xs rounded font-black ${isDarkMode ? 'bg-blue-900/50 text-blue-300' : 'bg-yellow-200 text-yellow-700'}`}
+              style={{ padding: '0.15rem 0.5rem' }}
+            >
               {isDarkMode ? '🌙' : '☀️'}
             </span>
           </button>
@@ -293,7 +317,8 @@ export default function VendorLayout() {
               useStore.getState().logout();
               navigate('/login', { replace: true });
             }}
-            className={`w-full flex items-center justify-center gap-2 p-2.5 rounded-lg transition-colors font-bold ${isDarkMode ? 'text-red-400 bg-red-950/30 active:bg-red-900/50' : 'text-red-600 bg-red-50 active:bg-red-100 border border-red-200'}`}
+            className={`w-full flex items-center justify-center rounded-lg transition-colors font-bold ${isDarkMode ? 'text-red-400 bg-red-950/30 active:bg-red-900/50' : 'text-red-600 bg-red-50 active:bg-red-100 border border-red-200'}`}
+            style={{ padding: '0.7rem 0.9rem', gap: '0.5rem' }}
           >
             <LogOut size={18} /> Cerrar Sesión
           </button>

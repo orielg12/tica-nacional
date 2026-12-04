@@ -189,20 +189,43 @@ export const useStore = create<State>()(
       addPaletPlay: (num1, num2, quantity) => {
         const n1 = num1.padStart(2, '0');
         const n2 = num2.padStart(2, '0');
+        const combo = `${n1}-${n2}`;
         const qty = Math.max(1, Math.floor(Number(quantity) || 1));
         const unitPrice = 1.00;
-        const newItem: CartItem = {
-          id: `${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 7)}`,
-          number: `${n1}-${n2}`,
-          amount: Number((qty * unitPrice).toFixed(2)),
-          quantity: qty,
-          unitPrice,
-          lotteries: [...get().selectedPaletLotteries],
-          isPalet: true,
-          num1: n1,
-          num2: n2
-        };
-        set((state) => ({ paletCart: [...state.paletCart, newItem] }));
+        const selectedLots = [...get().selectedPaletLotteries];
+        const lotKey = selectedLots.map((l) => l.id).sort().join(',');
+
+        set((state) => {
+          const idx = state.paletCart.findIndex(
+            (it) =>
+              it.number === combo &&
+              (it.lotteries || []).map((l) => l.id).sort().join(',') === lotKey
+          );
+          if (idx >= 0) {
+            const nextCart = state.paletCart.map((it, i) => {
+              if (i !== idx) return it;
+              const nextQty = Math.max(1, Math.floor(Number(it.quantity) || 1)) + qty;
+              return {
+                ...it,
+                quantity: nextQty,
+                amount: Number((nextQty * unitPrice).toFixed(2)),
+              };
+            });
+            return { paletCart: nextCart };
+          }
+          const newItem: CartItem = {
+            id: `${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 7)}`,
+            number: combo,
+            amount: Number((qty * unitPrice).toFixed(2)),
+            quantity: qty,
+            unitPrice,
+            lotteries: selectedLots,
+            isPalet: true,
+            num1: n1,
+            num2: n2,
+          };
+          return { paletCart: [...state.paletCart, newItem] };
+        });
       },
       
       removeNumber: (id) => set((state) => ({

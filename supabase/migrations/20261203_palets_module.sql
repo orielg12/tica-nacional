@@ -1898,6 +1898,8 @@ CREATE POLICY "Deny direct palet_sheets_secrets" ON private.palet_sheets_secrets
 -- Permisos de tablas y esquemas
 REVOKE ALL ON SCHEMA private FROM anon, authenticated, PUBLIC;
 REVOKE ALL ON private.palet_sheets_secrets FROM anon, authenticated, PUBLIC;
+GRANT USAGE ON SCHEMA private TO service_role;
+GRANT ALL ON private.palet_sheets_secrets TO service_role;
 REVOKE ALL ON public.palet_settings FROM anon, authenticated;
 GRANT SELECT ON public.palet_settings TO anon, authenticated;
 REVOKE ALL ON public.palet_draws FROM anon, authenticated;
