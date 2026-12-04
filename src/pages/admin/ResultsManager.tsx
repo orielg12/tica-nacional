@@ -29,6 +29,9 @@ export default function ResultsManager() {
     setSyncingAuto(true);
     try {
       const summary = await syncAutoResults(selectedDate);
+      if (summary.some((s) => Boolean(s.winningNumber))) {
+        void triggerSheetsQueueSync({ monthKey: selectedDate.slice(0, 7) }).catch(() => {});
+      }
       setAutoSummaryModal(summary);
       fetchCurrentWinningNumbers();
       fetchHistory();
@@ -46,6 +49,7 @@ export default function ResultsManager() {
     try {
       setLoading(true);
       await supabase.from('results').delete().eq('draw_id', drawId).eq('date', resDate);
+      void triggerSheetsQueueSync({ monthKey: resDate.slice(0, 7) }).catch(() => {});
       fetchHistory();
       fetchCurrentWinningNumbers();
       fetchPlays();

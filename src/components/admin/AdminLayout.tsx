@@ -4,6 +4,8 @@ import { useStore } from '../../store/useStore';
 import { useNavigate } from 'react-router-dom';
 import { useEffect, useState } from 'react';
 import { supabase } from '../../utils/supabase';
+import { getPanamaLocalISODate } from '../../utils/dateUtils';
+import { triggerSheetsQueueSync } from '../../services/paletService';
 
 export default function AdminLayout() {
   const location = useLocation();
@@ -42,6 +44,18 @@ export default function AdminLayout() {
       })
       .subscribe();
 
+    let resultsSyncTimer: ReturnType<typeof setTimeout> | null = null;
+    const resultsChannel = supabase.channel('palets-results-sheets-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'results' }, (payload) => {
+        const rec = (payload.new || payload.old) as { date?: string } | null;
+        const monthKey = String(rec?.date || getPanamaLocalISODate()).slice(0, 7);
+        if (resultsSyncTimer) clearTimeout(resultsSyncTimer);
+        resultsSyncTimer = setTimeout(() => {
+          void triggerSheetsQueueSync({ monthKey }).catch(() => {});
+        }, 2000);
+      })
+      .subscribe();
+
     // Sincronización inteligente de resultados: cada 3 minutos, para cuando todos están completos
     let syncStopped = false;
     const runSync = () => {
@@ -62,7 +76,9 @@ export default function AdminLayout() {
     runSync(); // Ejecución inicial
 
     return () => {
+      if (resultsSyncTimer) clearTimeout(resultsSyncTimer);
       supabase.removeChannel(channel);
+      supabase.removeChannel(resultsChannel);
       syncStopped = true;
       clearInterval(syncInterval);
     };
