@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useStore } from '../../store/useStore';
-import { isGranjitaLottery, type LotteryConfig, formatLotteryTime, getAvailableLotteries } from '../../utils/lotteryRules';
+import { isGranjitaLottery, type LotteryConfig, formatLotteryTime, getAvailableLotteries, findClosedLotteriesInCart } from '../../utils/lotteryRules';
+import { getPanamaLocalISODate, formatPanamaTime } from '../../utils/dateUtils';
+import { useAutoPanamaDate } from '../../hooks/useAutoPanamaDate';
 import { processSale } from '../../services/saleService';
 import { fetchPendingWinners, type PendingWinner } from '../../services/prizeService';
 import { getDecadeNumbers } from '../../utils/math';
@@ -59,10 +61,7 @@ export default function POS() {
   const [currentAmount, setCurrentAmount] = useState('');
   const [isAmountFrozen, setIsAmountFrozen] = useState(false);
   const [clientName, setClientName] = useState('');
-  const [ticketDate, setTicketDate] = useState(() => {
-    const today = new Date();
-    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  });
+  const [ticketDate, setTicketDate] = useState(() => getPanamaLocalISODate());
   
   // Modal & Loading State
   const [isBusy, setIsBusy] = useState(false);
@@ -116,37 +115,30 @@ export default function POS() {
     }
   }, []);
 
-  useEffect(() => {
-    const updateAvailable = () => {
-      const available = getAvailableLotteries(ticketDate, store.lotteriesMaster).filter(l => !isGranjitaLottery(l));
-      setLotteries(available);
-      // Purgar loterías que ya no estén disponibles para la fecha elegida
-      const validSelected = store.selectedLotteries.filter(sl => available.some(a => a.id === sl.id));
-      if (validSelected.length !== store.selectedLotteries.length) {
-        // En lugar de purgar todas, mantenemos las que sigan siendo válidas
-        if (validSelected.length === 0) {
-          store.clearLotteries();
-        }
+  const updateAvailable = useCallback(() => {
+    const { lotteriesMaster, selectedLotteries, toggleLottery } = useStore.getState();
+    const available = getAvailableLotteries(ticketDate, lotteriesMaster).filter(l => !isGranjitaLottery(l));
+    setLotteries(available);
+    // Purgar únicamente las loterías seleccionadas que ya no estén disponibles para la fecha/hora actual
+    selectedLotteries.forEach(sl => {
+      if (!available.some(a => a.id === sl.id)) {
+        toggleLottery(sl);
       }
-    };
-    
+    });
+  }, [ticketDate]);
+
+  useEffect(() => {
     updateAvailable();
+  }, [store.lotteriesMaster, updateAvailable]);
 
-    // Refrescar inmediatamente cuando el usuario reactiva la pantalla o vuelve a la app
-    const handleFocus = () => {
-      store.fetchLotteries();
-      store.fetchUsers();
-      updateAvailable();
-    };
-
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleFocus);
-
-    return () => {
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleFocus);
-    };
-  }, [store.lotteriesMaster, ticketDate]);
+  useAutoPanamaDate(ticketDate, setTicketDate, {
+    advancePastDates: true,
+    onTick: updateAvailable,
+    onFocusSync: () => {
+      useStore.getState().fetchLotteries();
+      useStore.getState().fetchUsers();
+    },
+  });
 
   const handleNumpadPress = (val: string) => {
     if (val === '.') return; // decimales no permitidos en Tiempos
@@ -297,7 +289,7 @@ export default function POS() {
   const generateTicketText = (saleId: string) => {
     const shortId = saleId.split('-')[0].toUpperCase();
     const vendorName = store.currentUser?.username || 'Caja';
-    const header = `${store.ticketHeader}\n--------------------------------\nFecha: ${new Date().toLocaleString('es-ES')}\nTicket ID: ${shortId}\nCajero: ${vendorName.toUpperCase()}\n\n`;
+    const header = `${store.ticketHeader}\n--------------------------------\nFecha: ${ticketDate} ${formatPanamaTime(new Date(), false)} (PA)\nTicket ID: ${shortId}\nCajero: ${vendorName.toUpperCase()}\n\n`;
     
     let itemsStr = "";
     const grouped: Record<string, { lottery: LotteryConfig, items: typeof posCart }> = {};
@@ -395,40 +387,16 @@ export default function POS() {
   const processTransaction = async (action: 'print' | 'share' | 'save') => {
     if (posCart.length === 0) return;
     
-    // ── VALIDA QUE NINGÚN SORTEO EN EL CARRITO SE HAYA CERRADO ──
-    const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    
-    if (ticketDate === todayStr) {
-      const currentHour = now.getHours();
-      const currentMinute = now.getMinutes();
-      const totalMinutesNow = currentHour * 60 + currentMinute;
-      
-      const currentDays = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
-      const todayName = currentDays[now.getDay()];
-
-      const closedLotteriesInCart: string[] = [];
-
-      posCart.forEach(item => {
-        (item.lotteries || []).forEach(l => {
-          const playsToday = !l.days || l.days.includes(todayName as any);
-          const lotteryTotalMinutes = l.hour * 60 + l.minute;
-          const closingTimeMinutes = lotteryTotalMinutes - (l.closeMinutes ?? 10);
-          
-          if (playsToday && totalMinutesNow >= closingTimeMinutes) {
-             const timeStr = `${l.hour > 12 ? l.hour - 12 : (l.hour === 0 ? 12 : l.hour)}:${l.minute.toString().padStart(2, '0')} ${l.hour >= 12 ? 'PM' : 'AM'}`;
-             const desc = `${l.name} (${timeStr})`;
-             if (!closedLotteriesInCart.includes(desc)) {
-                closedLotteriesInCart.push(desc);
-             }
-          }
-        });
-      });
-
-      if (closedLotteriesInCart.length > 0) {
-        alert(`🚫 ERROR: No se puede procesar el ticket.\nLos siguientes sorteos ya están CERRADOS:\n\n- ${closedLotteriesInCart.join('\n- ')}\n\nPor favor, vacía el carrito o remueve las jugadas tardías.`);
-        return;
-      }
+    // ── VALIDA QUE NINGÚN SORTEO EN EL CARRITO SE HAYA CERRADO (HORA PANAMÁ) ──
+    const closureCheck = findClosedLotteriesInCart(posCart, ticketDate);
+    if (closureCheck.isPastDate) {
+      alert('🚫 ERROR: La fecha del ticket corresponde a un día anterior en Panamá. Actualizando a la fecha de hoy.');
+      setTicketDate(closureCheck.panamaToday);
+      return;
+    }
+    if (closureCheck.closedDescriptions.length > 0) {
+      alert(`🚫 ERROR: No se puede procesar el ticket.\nLos siguientes sorteos ya están CERRADOS:\n\n- ${closureCheck.closedDescriptions.join('\n- ')}\n\nPor favor, vacía el carrito o remueve las jugadas tardías.`);
+      return;
     }
 
     setIsBusy(true);

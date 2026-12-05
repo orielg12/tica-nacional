@@ -1,4 +1,4 @@
-import { getPanamaLocalISODate, getStartOfPanamaDayUTC, getEndOfPanamaDayUTC, formatPanamaTime } from '../../utils/dateUtils';
+import { getPanamaLocalISODate, getPanamaNowParts, getStartOfPanamaDayUTC, getEndOfPanamaDayUTC, formatPanamaTime } from '../../utils/dateUtils';
 import { formatLotteryTime } from '../../utils/lotteryRules';
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../utils/supabase';
@@ -131,20 +131,14 @@ export default function Tickets() {
   }, [store.currentUser?.username]);
 
   const handleAnular = async (ticket: any) => {
-    // 1. Verificar si el ticket es del día de hoy y si alguno de sus sorteos ya cerró
+    // 1. Verificar si el ticket es del día de hoy (Panamá) y si alguno de sus sorteos ya cerró
     const ticketDate = new Date(ticket.created_at);
     const now = new Date();
-
-    const isToday = (
-      ticketDate.getFullYear() === now.getFullYear() &&
-      ticketDate.getMonth() === now.getMonth() &&
-      ticketDate.getDate() === now.getDate()
-    );
+    const panamaNow = getPanamaNowParts();
+    const isToday = getPanamaLocalISODate(ticketDate) === panamaNow.dateStr;
 
     if (isToday) {
-      const currentHour = now.getHours();
-      const currentMinute = now.getMinutes();
-      const totalMinutesNow = currentHour * 60 + currentMinute;
+      const totalMinutesNow = panamaNow.totalMinutes;
 
       // Verificar sorteos incluidos en este ticket
       if (ticket.ticket_numbers && ticket.ticket_numbers.length > 0) {
@@ -209,7 +203,7 @@ export default function Tickets() {
 
     const shortId = ticket.id.split('-')[0].toUpperCase();
     const vendorName = store.currentUser?.username || 'Caja';
-    const header = `${store.ticketHeader}\n--------------------------------\nFecha: ${new Date(ticket.created_at).toLocaleString('es-ES')}\nTicket ID: ${shortId}\nCajero: ${vendorName.toUpperCase()}\n\n`;
+    const header = `${store.ticketHeader}\n--------------------------------\nFecha: ${getPanamaLocalISODate(ticket.created_at)} ${formatPanamaTime(ticket.created_at, false)} (PA)\nTicket ID: ${shortId}\nCajero: ${vendorName.toUpperCase()}\n\n`;
     
     let itemsStr = "";
     const grouped: Record<string, { name: string, hour: number, minute: number, items: any[] }> = {};
@@ -449,7 +443,7 @@ export default function Tickets() {
              </div>
               <div className="flex justify-between items-center text-gray-400 text-xs mt-1">
                  <span>Cliente: <span className="text-white font-bold">{t.client_name || 'General'}</span></span>
-                 <span className="font-mono text-slate-400">Procesado: {new Date(t.created_at).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+                 <span className="font-mono text-slate-400">Procesado: {formatPanamaTime(t.created_at, true)} (PA)</span>
               </div>
 
               {/* Sorteo y hora del sorteo */}

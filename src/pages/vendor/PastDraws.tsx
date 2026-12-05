@@ -1,15 +1,16 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../../utils/supabase';
 import { useStore } from '../../store/useStore';
-import { formatLotteryTime } from '../../utils/lotteryRules';
+import { formatLotteryTime, doesLotteryPlayOnDate } from '../../utils/lotteryRules';
 import { Printer, RefreshCw } from 'lucide-react';
-import { getLocalISODate } from '../../utils/dateUtils';
+import { getPanamaLocalISODate, getDayNameFromISODate } from '../../utils/dateUtils';
+import { useAutoPanamaDate } from '../../hooks/useAutoPanamaDate';
 import { Capacitor } from '@capacitor/core';
 import { BluetoothSerial } from '@e-is/capacitor-bluetooth-serial';
 
 export default function PastDraws() {
   const store = useStore();
-  const [filterDate, setFilterDate] = useState(() => getLocalISODate());
+  const [filterDate, setFilterDate] = useState(() => getPanamaLocalISODate());
   const [results, setResults] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -34,20 +35,28 @@ export default function PastDraws() {
   };
 
   useEffect(() => {
+    store.fetchLotteries();
+  }, []);
+
+  useAutoPanamaDate(filterDate, setFilterDate, {
+    onFocusSync: () => {
+      useStore.getState().fetchLotteries();
+    },
+  });
+
+  useEffect(() => {
     fetchResults();
   }, [filterDate]);
 
-  // Obtener días del schedule
-  const currentDays = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+  // Obtener día de la semana de filterDate (independiente de la zona horaria del dispositivo)
   const [year, month, day] = filterDate.split('-').map(Number);
-  const targetDateObj = new Date(year, month - 1, day);
-  const targetDayName = currentDays[targetDateObj.getDay()];
+  const targetDateObj = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+  const targetDayName = getDayNameFromISODate(filterDate);
 
   // Filtrar cuáles sorteos juegan este día de la semana y que estén activos
   const scheduledDraws = store.lotteriesMaster.filter(l => {
      if (l.isActive === false) return false;
-     if (l.days && !l.days.includes(targetDayName as any)) return false;
-     return true;
+     return doesLotteryPlayOnDate(l, filterDate);
   });
 
   const getDrawResult = (drawId: string) => {

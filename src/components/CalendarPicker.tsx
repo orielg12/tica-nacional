@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, X } from 'lucide-react';
+import { getPanamaLocalISODate } from '../utils/dateUtils';
 
 interface CalendarPickerProps {
   selectedDate: string; 
@@ -7,10 +8,23 @@ interface CalendarPickerProps {
   placeholder?: string;
 }
 
+function getMonthDateFromISO(dateStr?: string): Date {
+  const iso = dateStr || getPanamaLocalISODate();
+  const parts = iso.split('-').map(Number);
+  if (parts.length === 3 && !parts.some((n) => Number.isNaN(n))) {
+    return new Date(parts[0], parts[1] - 1, 1);
+  }
+  const panama = getPanamaLocalISODate().split('-').map(Number);
+  return new Date(panama[0], panama[1] - 1, 1);
+}
+
 export default function CalendarPicker({ selectedDate, onSelect, placeholder = "Seleccionar Fecha" }: CalendarPickerProps) {
   const [show, setShow] = useState(false);
-  const selected = selectedDate ? new Date(selectedDate + 'T12:00:00Z') : new Date();
-  const [currentMonth, setCurrentMonth] = useState(new Date(selected.getFullYear(), selected.getMonth(), 1));
+  const [currentMonth, setCurrentMonth] = useState(() => getMonthDateFromISO(selectedDate));
+
+  useEffect(() => {
+    setCurrentMonth(getMonthDateFromISO(selectedDate));
+  }, [selectedDate, show]);
 
   const daysInMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 0).getDate();
   const startDay = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 1).getDay();

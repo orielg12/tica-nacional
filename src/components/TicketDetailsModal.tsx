@@ -3,7 +3,7 @@ import { supabase } from '../utils/supabase';
 import { X, Loader, Share2, Gift } from 'lucide-react';
 import { formatLotteryTime, isGranjitaLottery } from '../utils/lotteryRules';
 import { formatAnimalDisplay } from '../utils/granjitaAnimals';
-import { getPanamaLocalISODate } from '../utils/dateUtils';
+import { getPanamaLocalISODate, formatPanamaTime } from '../utils/dateUtils';
 import { useStore } from '../store/useStore';
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
@@ -347,10 +347,10 @@ export default function TicketDetailsModal({ ticketId, onClose }: TicketDetailsM
   const shortId = ticketId.split('-')[0].toUpperCase();
   const ticketDate = ticketData ? new Date(ticketData.created_at) : null;
 
-  // Format date compact: DD/MM/YYYY HH:MM
+  // Format date compact in Panama time: DD/MM/YYYY HH:MM (PA)
   const formatDate = (d: Date) => {
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${pad(d.getDate())}/${pad(d.getMonth()+1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const [y, m, day] = getPanamaLocalISODate(d).split('-');
+    return `${day}/${m}/${y} ${formatPanamaTime(d, false)} (PA)`;
   };
 
   const isCancelled = ticketData?.status === 'cancelled';

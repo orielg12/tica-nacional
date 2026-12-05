@@ -1,4 +1,4 @@
-import { getLocalISODate, getStartOfDayUTC, getEndOfDayUTC } from '../utils/dateUtils';
+import { getPanamaLocalISODate, buildPanamaTimestampISO, getStartOfPanamaDayUTC, getEndOfPanamaDayUTC } from '../utils/dateUtils';
 import { supabase } from '../utils/supabase';
 import { type CartItem } from '../store/useStore';
 import { formatAnimalDisplay } from '../utils/granjitaAnimals';
@@ -17,16 +17,8 @@ export async function processSale(
       throw new Error("El carrito está vacío.");
     }
 
-    const targetDateStr = ticketDate || getLocalISODate();
-    const now = new Date();
-    let createdAtISO: string;
-    if (ticketDate) {
-      const [year, month, day] = ticketDate.split('-').map(Number);
-      const targetDate = new Date(year, month - 1, day, now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds());
-      createdAtISO = targetDate.toISOString();
-    } else {
-      createdAtISO = now.toISOString();
-    }
+    const targetDateStr = ticketDate || getPanamaLocalISODate();
+    const createdAtISO = buildPanamaTimestampISO(targetDateStr);
 
     // 1. Consult Limits from risk_limits table
     const { data: allRiskLimits } = await supabase
@@ -52,8 +44,8 @@ export async function processSale(
       .select('amount, draw_id, number_played')
       .in('draw_id', lotteryIds)
       .in('number_played', numbers)
-      .gte('created_at', getStartOfDayUTC(targetDateStr))
-      .lte('created_at', getEndOfDayUTC(targetDateStr));
+      .gte('created_at', getStartOfPanamaDayUTC(targetDateStr))
+      .lte('created_at', getEndOfPanamaDayUTC(targetDateStr));
 
     if (fetchPlaysError) {
       console.warn("Error fetching plays for limit check, defaulting to 0:", fetchPlaysError);

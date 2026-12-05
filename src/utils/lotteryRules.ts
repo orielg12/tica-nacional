@@ -1,3 +1,5 @@
+import { getDayNameFromISODate, getPanamaNowParts } from './dateUtils';
+
 export type LotteryDay = 'Lunes' | 'Martes' | 'Miércoles' | 'Jueves' | 'Viernes' | 'Sábado' | 'Domingo';
 
 export interface LotteryConfig {
@@ -58,43 +60,29 @@ export function isGranjitaLottery(lottery: LotteryConfig | string | null | undef
 }
 
 /**
- * Retorna las loterías que aún están disponibles para vender.
- * Se cierran automáticamente 10 minutos antes de su hora programada.
+ * Retorna true si el sorteo juega en el día de la semana de dateStr (YYYY-MM-DD).
+ */
+export function doesLotteryPlayOnDate(lottery: LotteryConfig, dateStr?: string): boolean {
+  if (!lottery.days || lottery.days.length === 0) return true;
+  const targetDayName = getDayNameFromISODate(dateStr) as LotteryDay;
+  return lottery.days.includes(targetDayName);
+}
+
+/**
+ * Retorna las loterías que aún están disponibles para vender según hora de Panamá (America/Panama).
+ * Se cierran automáticamente closeMinutes (default 10) antes de su hora programada.
  */
 export function getAvailableLotteries(dateStr?: string, masterSchedule?: LotteryConfig[]): LotteryConfig[] {
-  const now = new Date();
-  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  
-  let targetDayName: LotteryDay;
-  let isFutureDate = false;
-  
-  if (dateStr && dateStr !== todayStr) {
-    const parts = dateStr.split('-');
-    if (parts.length === 3) {
-      const y = parseInt(parts[0]);
-      const m = parseInt(parts[1]) - 1;
-      const d = parseInt(parts[2]);
-      const targetDate = new Date(y, m, d);
-      const todayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      
-      if (targetDate > todayDate) {
-        isFutureDate = true;
-      }
-      const currentDays = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
-      targetDayName = currentDays[targetDate.getDay()] as LotteryDay;
-    } else {
-      const currentDays = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
-      targetDayName = currentDays[now.getDay()] as LotteryDay;
-    }
-  } else {
-    const currentDays = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
-    targetDayName = currentDays[now.getDay()] as LotteryDay;
+  const panamaNow = getPanamaNowParts();
+  const effectiveDate = dateStr || panamaNow.dateStr;
+
+  // No permitir vender en fechas pasadas respecto al calendario oficial de Panamá
+  if (effectiveDate < panamaNow.dateStr) {
+    return [];
   }
 
-  const currentHour = now.getHours();
-  const currentMinute = now.getMinutes();
-  const totalMinutesNow = currentHour * 60 + currentMinute;
-
+  const isFutureDate = effectiveDate > panamaNow.dateStr;
+  const totalMinutesNow = panamaNow.totalMinutes;
   const scheduleToUse = masterSchedule || LOTTERY_SCHEDULE;
 
   return scheduleToUse.filter(lottery => {
@@ -102,15 +90,15 @@ export function getAvailableLotteries(dateStr?: string, masterSchedule?: Lottery
     if (!lottery.isActive) return false;
 
     // 2. Validar si juega en el día seleccionado
-    if (lottery.days && !lottery.days.includes(targetDayName)) {
+    if (!doesLotteryPlayOnDate(lottery, effectiveDate)) {
       return false;
     }
 
-    // 3. Validar corte de min (default 10) SOLO si la fecha seleccionada es hoy
+    // 3. Validar corte de min (default 10) SOLO si la fecha seleccionada es hoy en Panamá
     if (!isFutureDate) {
       const lotteryTotalMinutes = lottery.hour * 60 + lottery.minute;
       const closingTimeMinutes = lotteryTotalMinutes - (lottery.closeMinutes ?? 10);
-      
+
       if (totalMinutesNow >= closingTimeMinutes) {
         return false;
       }
@@ -128,4 +116,35 @@ export function formatLotteryTime(hour: number, minute: number): string {
   const h = hour % 12 || 12;
   const m = minute.toString().padStart(2, '0');
   return `${h}:${m} ${ampm}`;
+}
+
+/**
+ * Valida en hora oficial de Panamá si algún sorteo del carrito ya cerró o si ticketDate es pasado.
+ */
+export function findClosedLotteriesInCart(
+  cart: Array<{ lotteries?: LotteryConfig[] }>,
+  ticketDate: string
+): { isPastDate: boolean; panamaToday: string; closedDescriptions: string[] } {
+  const panamaNow = getPanamaNowParts();
+  if (ticketDate < panamaNow.dateStr) {
+    return { isPastDate: true, panamaToday: panamaNow.dateStr, closedDescriptions: [] };
+  }
+
+  const closedDescriptions: string[] = [];
+  if (ticketDate === panamaNow.dateStr) {
+    cart.forEach(item => {
+      (item.lotteries || []).forEach(l => {
+        if (!doesLotteryPlayOnDate(l, panamaNow.dateStr)) return;
+        const closingTimeMinutes = l.hour * 60 + l.minute - (l.closeMinutes ?? 10);
+        if (panamaNow.totalMinutes >= closingTimeMinutes) {
+          const desc = `${l.name} (${formatLotteryTime(l.hour, l.minute)})`;
+          if (!closedDescriptions.includes(desc)) {
+            closedDescriptions.push(desc);
+          }
+        }
+      });
+    });
+  }
+
+  return { isPastDate: false, panamaToday: panamaNow.dateStr, closedDescriptions };
 }

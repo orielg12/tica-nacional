@@ -1,7 +1,8 @@
 import { getPanamaLocalISODate, getStartOfPanamaDayUTC, getEndOfPanamaDayUTC } from '../../utils/dateUtils';
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../utils/supabase';
-import { formatLotteryTime, isGranjitaLottery } from '../../utils/lotteryRules';
+import { formatLotteryTime, isGranjitaLottery, doesLotteryPlayOnDate } from '../../utils/lotteryRules';
+import { useAutoPanamaDate } from '../../hooks/useAutoPanamaDate';
 import { DEFAULT_PALET_SETTINGS, evaluatePaletPrize, formatPaletClientDisplay, type PaletSettings, type PaletTicketRecord } from '../../utils/paletRules';
 import { fetchPaletSettings, fetchPaletTickets, triggerSheetsQueueSync } from '../../services/paletService';
 import { GRANJITA_ANIMALS, formatAnimalDisplay } from '../../utils/granjitaAnimals';
@@ -11,9 +12,13 @@ import { syncAutoResults } from '../../services/autoResultsService';
 
 export default function ResultsManager() {
   const store = useStore();
-  const enabledLotteries = store.lotteriesMaster.filter(l => l.isActive);
-  const [lotteryId, setLotteryId] = useState(store.lotteriesMaster.find(l => l.isActive)?.id || store.lotteriesMaster[0]?.id || '1');
   const [selectedDate, setSelectedDate] = useState(getPanamaLocalISODate());
+  const enabledLotteries = store.lotteriesMaster.filter(
+    l => l.isActive && doesLotteryPlayOnDate(l, selectedDate)
+  );
+  const [lotteryId, setLotteryId] = useState(
+    () => enabledLotteries[0]?.id || store.lotteriesMaster.find(l => l.isActive)?.id || store.lotteriesMaster[0]?.id || '1'
+  );
   const [prizes, setPrizes] = useState({ first: '', second: '', third: '' });
   const firstInputRef = useRef<HTMLInputElement>(null);
   const secondInputRef = useRef<HTMLInputElement>(null);
@@ -182,6 +187,22 @@ export default function ResultsManager() {
       console.error("Error fetching history from Supabase:", err);
     }
   };
+
+  useEffect(() => {
+    store.fetchLotteries();
+  }, []);
+
+  useAutoPanamaDate(selectedDate, setSelectedDate, {
+    onFocusSync: () => {
+      useStore.getState().fetchLotteries();
+    },
+  });
+
+  useEffect(() => {
+    if (enabledLotteries.length > 0 && !enabledLotteries.some(l => l.id === lotteryId)) {
+      setLotteryId(enabledLotteries[0].id);
+    }
+  }, [selectedDate, store.lotteriesMaster, lotteryId]);
 
   useEffect(() => {
     fetchPlays();

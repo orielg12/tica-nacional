@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useStore } from '../../store/useStore';
-import { getAvailableLotteries, formatLotteryTime, isGranjitaLottery, type LotteryConfig } from '../../utils/lotteryRules';
+import { getAvailableLotteries, formatLotteryTime, isGranjitaLottery, findClosedLotteriesInCart, type LotteryConfig } from '../../utils/lotteryRules';
+import { getPanamaLocalISODate, formatPanamaTime } from '../../utils/dateUtils';
+import { useAutoPanamaDate } from '../../hooks/useAutoPanamaDate';
 import { GRANJITA_ANIMALS, getAnimalByNumber, formatAnimalDisplay } from '../../utils/granjitaAnimals';
 import { processSale } from '../../services/saleService';
 import { Trash2, X, ArrowRight, MessageCircle, Printer, Plus } from 'lucide-react';
@@ -24,10 +26,7 @@ export default function GranjitaPOS() {
 
   const [isDesktop, setIsDesktop] = useState(window.innerWidth >= 1024);
   const [lotteries, setLotteries] = useState<LotteryConfig[]>([]);
-  const [ticketDate, setTicketDate] = useState(() => {
-    const today = new Date();
-    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  });
+  const [ticketDate, setTicketDate] = useState(() => getPanamaLocalISODate());
 
   const [numpadMode, setNumpadMode] = useState<'num' | 'amount'>('num');
   const [numpadNumber, setNumpadNumber] = useState('');     // número de 2 dígitos para añadir
@@ -51,37 +50,31 @@ export default function GranjitaPOS() {
     return () => window.removeEventListener('resize', checkSize);
   }, []);
 
-  // Al cambiar fecha se recalculan sorteos disponibles
-  useEffect(() => {
-    const updateAvailable = () => {
-      const available = getAvailableLotteries(ticketDate, store.lotteriesMaster)
-        .filter(l => isGranjitaLottery(l));
-      setLotteries(available);
-      
-      const validSelected = store.selectedLotteries.filter(sl => available.some(a => a.id === sl.id));
-      if (validSelected.length !== store.selectedLotteries.length) {
-        validSelected.forEach(l => {
-          if (!available.some(a => a.id === l.id)) store.toggleLottery(l);
-        });
+  // Al cambiar fecha se recalculan sorteos disponibles (hora Panamá)
+  const updateAvailable = useCallback(() => {
+    const { lotteriesMaster, selectedLotteries, toggleLottery } = useStore.getState();
+    const available = getAvailableLotteries(ticketDate, lotteriesMaster)
+      .filter(l => isGranjitaLottery(l));
+    setLotteries(available);
+
+    selectedLotteries.forEach(sl => {
+      if (!available.some(a => a.id === sl.id)) {
+        toggleLottery(sl);
       }
-    };
+    });
+  }, [ticketDate]);
 
+  useEffect(() => {
     updateAvailable();
+  }, [store.lotteriesMaster, updateAvailable]);
 
-    const handleFocus = (e?: Event) => {
-      if (e?.type === 'visibilitychange' && document.visibilityState !== 'visible') return;
-      store.fetchLotteries();
-      updateAvailable();
-    };
-
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleFocus);
-
-    return () => {
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleFocus);
-    };
-  }, [store.lotteriesMaster, ticketDate]);
+  useAutoPanamaDate(ticketDate, setTicketDate, {
+    advancePastDates: true,
+    onTick: updateAvailable,
+    onFocusSync: () => {
+      useStore.getState().fetchLotteries();
+    },
+  });
 
   const granjitaCart = store.cart.filter(item => item.isGranjita);
   const clearGranjitaCart = () => {
@@ -132,7 +125,7 @@ export default function GranjitaPOS() {
   const generateTicketText = (saleId: string) => {
     const shortId = saleId.split('-')[0].toUpperCase();
     const vendorName = store.currentUser?.username || 'Caja';
-    const header = `${store.ticketHeader}\n--------------------------------\nFecha: ${new Date().toLocaleString('es-ES')}\nTicket ID: ${shortId}\nCajero: ${vendorName.toUpperCase()}\n`;
+    const header = `${store.ticketHeader}\n--------------------------------\nFecha: ${ticketDate} ${formatPanamaTime(new Date(), false)} (PA)\nTicket ID: ${shortId}\nCajero: ${vendorName.toUpperCase()}\n`;
     const clientStr = clientName ? `Cliente: ${clientName.toUpperCase()}\n` : '';
 
     let itemsStr = "\n";
@@ -221,6 +214,17 @@ export default function GranjitaPOS() {
   const processTransaction = async (action: 'share' | 'print' | 'save') => {
     if (granjitaCart.length === 0) { alert('⚠️ El carrito está vacío.'); return; }
     if (store.selectedLotteries.length === 0) { alert('⚠️ Selecciona al menos un sorteo de La Granjita.'); return; }
+
+    const closureCheck = findClosedLotteriesInCart(granjitaCart, ticketDate);
+    if (closureCheck.isPastDate) {
+      alert('🚫 ERROR: La fecha del ticket corresponde a un día anterior en Panamá. Actualizando a la fecha de hoy.');
+      setTicketDate(closureCheck.panamaToday);
+      return;
+    }
+    if (closureCheck.closedDescriptions.length > 0) {
+      alert(`🚫 ERROR: Los siguientes sorteos ya están CERRADOS:\n\n- ${closureCheck.closedDescriptions.join('\n- ')}`);
+      return;
+    }
 
     setIsBusy(true);
     try {

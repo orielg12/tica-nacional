@@ -1,5 +1,6 @@
 import { supabase } from '../utils/supabase';
-import { getLocalISODate } from '../utils/dateUtils';
+import { getPanamaLocalISODate, getPanamaNowParts } from '../utils/dateUtils';
+import { doesLotteryPlayOnDate } from '../utils/lotteryRules';
 import { useStore } from '../store/useStore';
 import { triggerSheetsQueueSync } from './paletService';
 
@@ -62,7 +63,7 @@ const API_GAME_ID_MAP: Record<string, string> = {
  * Servicio automatizado de sincronización de premiaciones
  * FUENTE ÚNICA EXCLUSIVA: https://loteriasdominicanas.com/
  */
-export async function syncAutoResults(targetDate: string = getLocalISODate()): Promise<AutoResultStatus[]> {
+export async function syncAutoResults(targetDate: string = getPanamaLocalISODate()): Promise<AutoResultStatus[]> {
   const resultsStatuses: AutoResultStatus[] = [];
   const store = useStore.getState();
   const lotteries = store.lotteriesMaster;
@@ -102,13 +103,14 @@ export async function syncAutoResults(targetDate: string = getLocalISODate()): P
   }
 
   // 2. Verificar si hay sorteos pendientes que ya debieron jugar
-  const now = new Date();
-  const isToday = targetDate === getLocalISODate();
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
+  const panamaNow = getPanamaNowParts();
+  const isToday = targetDate === panamaNow.dateStr;
+  const currentMinutes = panamaNow.totalMinutes;
 
   const pendingDraws = lotteries.filter(lot => {
     const config = ALLOWED_DRAWS_MAP[lot.id];
     if (!config) return false;
+    if (!doesLotteryPlayOnDate(lot, targetDate)) return false;
     if (existingMap.has(lot.id)) return false; // Ya tiene resultado
     if (isToday) {
       const drawMinutes = lot.hour * 60 + lot.minute;

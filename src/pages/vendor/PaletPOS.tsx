@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useStore } from '../../store/useStore';
 import { getAvailableLotteries, formatLotteryTime, type LotteryConfig } from '../../utils/lotteryRules';
 import { getPanamaLocalISODate, getPanamaNowParts } from '../../utils/dateUtils';
+import { useAutoPanamaDate } from '../../hooks/useAutoPanamaDate';
 import {
   PALET_APP_VERSION,
   PALET_FIXED_UNIT_PRICE,
@@ -86,37 +87,31 @@ export default function PaletPOS() {
     return set;
   }, [paletDraws]);
 
+  const updateAvailable = useCallback(() => {
+    const allOpen = getAvailableLotteries(ticketDate, useStore.getState().lotteriesMaster);
+    const enabledOnly = allOpen.filter((l) => enabledDrawSet.has(l.id));
+    setLotteries(enabledOnly);
+
+    const currentSelected = useStore.getState().selectedPaletLotteries;
+    const invalidSelected = currentSelected.filter((sl) => !enabledOnly.some((e) => e.id === sl.id));
+    if (invalidSelected.length > 0) {
+      invalidSelected.forEach((inv) => useStore.getState().togglePaletLottery(inv));
+    }
+  }, [ticketDate, enabledDrawSet]);
+
   useEffect(() => {
-    const updateAvailable = () => {
-      const allOpen = getAvailableLotteries(ticketDate, store.lotteriesMaster);
-      const enabledOnly = allOpen.filter((l) => enabledDrawSet.has(l.id));
-      setLotteries(enabledOnly);
-
-      const currentSelected = useStore.getState().selectedPaletLotteries;
-      const invalidSelected = currentSelected.filter((sl) => !enabledOnly.some((e) => e.id === sl.id));
-      if (invalidSelected.length > 0) {
-        invalidSelected.forEach((inv) => useStore.getState().togglePaletLottery(inv));
-      }
-    };
-
     updateAvailable();
+  }, [store.lotteriesMaster, updateAvailable]);
 
-    const handleFocus = (e?: Event) => {
-      if (e?.type === 'visibilitychange' && document.visibilityState !== 'visible') return;
+  useAutoPanamaDate(ticketDate, setTicketDate, {
+    advancePastDates: true,
+    onTick: updateAvailable,
+    onFocusSync: () => {
       useStore.getState().fetchLotteries();
       useStore.getState().fetchUsers();
       syncPaletServerConfig();
-      updateAvailable();
-    };
-
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleFocus);
-
-    return () => {
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleFocus);
-    };
-  }, [store.lotteriesMaster, ticketDate, enabledDrawSet, syncPaletServerConfig]);
+    },
+  });
 
   useEffect(() => {
     if (Capacitor.isNativePlatform()) {
@@ -323,6 +318,13 @@ export default function PaletPOS() {
       return;
     }
 
+    const panamaNow = getPanamaNowParts();
+    if (ticketDate < panamaNow.dateStr) {
+      alert('🚫 ERROR: La fecha del ticket corresponde a un día anterior en Panamá. Actualizando a la fecha de hoy.');
+      setTicketDate(panamaNow.dateStr);
+      return;
+    }
+
     setIsBusy(true);
     setPartialNotice(null);
 
@@ -342,8 +344,6 @@ export default function PaletPOS() {
           plays: Array<{ num1: string; num2: string; quantity: number; clientUnitPrice: number }>;
         }
       >();
-
-      const panamaNow = getPanamaNowParts();
 
       for (const item of snapshotCart) {
         const numParts = item.number.split('-');

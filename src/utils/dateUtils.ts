@@ -89,12 +89,47 @@ export function formatPanamaDateTime(dateParam?: Date | string): string {
   return `${getPanamaLocalISODate(d)} ${formatPanamaTime(d, true)}`;
 }
 
-export function getPanamaNowParts(): { dateStr: string; hour: number; minute: number; totalMinutes: number } {
+export function getPanamaNowParts(): {
+  dateStr: string;
+  hour: number;
+  minute: number;
+  totalMinutes: number;
+  dayIndex: number;
+} {
   const now = new Date();
   const dateStr = getPanamaLocalISODate(now);
   const timeStr = formatPanamaTime(now, false);
   const [hStr, mStr] = timeStr.split(':');
   const hour = parseInt(hStr || '0', 10) || 0;
   const minute = parseInt(mStr || '0', 10) || 0;
-  return { dateStr, hour, minute, totalMinutes: hour * 60 + minute };
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dayIndex = new Date(Date.UTC(y, (m || 1) - 1, d || 1, 12, 0, 0)).getUTCDay();
+  return { dateStr, hour, minute, totalMinutes: hour * 60 + minute, dayIndex };
+}
+
+const SPANISH_WEEKDAYS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'] as const;
+
+export function getDayNameFromISODate(dateStr?: string): string {
+  if (!dateStr) return SPANISH_WEEKDAYS[getPanamaNowParts().dayIndex];
+  const parts = String(dateStr).split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
+    return SPANISH_WEEKDAYS[getPanamaNowParts().dayIndex];
+  }
+  const [y, m, d] = parts;
+  return SPANISH_WEEKDAYS[new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).getUTCDay()];
+}
+
+export function buildPanamaTimestampISO(targetDateStr: string, refDate: Date = new Date()): string {
+  const { dateStr: panamaToday, hour, minute } = getPanamaNowParts();
+  if (!targetDateStr || targetDateStr === panamaToday) {
+    return refDate.toISOString();
+  }
+  const parts = targetDateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
+    return refDate.toISOString();
+  }
+  const [y, m, d] = parts;
+  const sec = refDate.getUTCSeconds();
+  // Panama es UTC-5 permanente (sin horario de verano): HH:mm Panama = (HH+5):mm UTC
+  return new Date(Date.UTC(y, m - 1, d, hour + 5, minute, sec, 0)).toISOString();
 }
