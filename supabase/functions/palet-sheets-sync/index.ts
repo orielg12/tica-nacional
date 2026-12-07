@@ -80,6 +80,7 @@ interface SheetMetaItem {
   sheetId: number;
   title: string;
   rowCount: number;
+  columnCount?: number;
   conditionalFormatsCount?: number;
 }
 
@@ -349,10 +350,11 @@ function createGoogleSheetsAdapter(accessToken: string) {
       return {
         title: data.properties?.title || 'CONTROL GENERAL DE PALETS',
         timeZone: data.properties?.timeZone,
-        sheets: (data.sheets || []).map((s: { properties: { sheetId: number; title: string; gridProperties?: { rowCount?: number } }; conditionalFormats?: unknown[] }) => ({
+        sheets: (data.sheets || []).map((s: { properties: { sheetId: number; title: string; gridProperties?: { rowCount?: number; columnCount?: number } }; conditionalFormats?: unknown[] }) => ({
           sheetId: s.properties.sheetId,
           title: s.properties.title,
           rowCount: Number(s.properties.gridProperties?.rowCount || 1000),
+          columnCount: Number(s.properties.gridProperties?.columnCount || 26),
           conditionalFormatsCount: Array.isArray(s.conditionalFormats) ? s.conditionalFormats.length : 0,
         })),
       };
@@ -374,7 +376,7 @@ function createGoogleSheetsAdapter(accessToken: string) {
       const title = sanitizeTabName(rawTitle);
       const sheetProps: Record<string, unknown> = {
         title,
-        gridProperties: { rowCount: 2000, columnCount: 20 },
+        gridProperties: { rowCount: 2000, columnCount: 30 },
       };
       if (typeof index === 'number') {
         sheetProps.index = index;
@@ -397,8 +399,30 @@ function createGoogleSheetsAdapter(accessToken: string) {
         sheetId: added.sheetId,
         title: added.title,
         rowCount: Number(added.gridProperties?.rowCount || 2000),
+        columnCount: Number(added.gridProperties?.columnCount || 30),
         conditionalFormatsCount: 0,
       };
+    },
+    async ensureSheetColumnCapacity(spreadsheetId: string, sheetId: number, currentColCount: number, neededCols: number) {
+      if (currentColCount >= neededCols) return;
+      const delta = neededCols - currentColCount;
+      const res = await fetchGoogleWithRetry(`${baseUrl}/${spreadsheetId}:batchUpdate`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          requests: [{
+            appendDimension: {
+              sheetId,
+              dimension: 'COLUMNS',
+              length: delta,
+            },
+          }],
+        }),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        throw new Error(data.error?.message || 'Error ampliando columnas en pestaña Google Sheets.');
+      }
     },
     async ensureSheetRowCapacity(spreadsheetId: string, sheetId: number, currentRowCount: number, neededRows: number) {
       if (neededRows <= currentRowCount) return;
@@ -631,30 +655,34 @@ async function ensureDailyViewTabs(
   targetMonthKey: string,
   forceRefresh = false
 ) {
-  const DAILY_RESUMEN_TITLE = 'RESUMEN DIARIO';
-  const DAILY_VENTAS_TITLE = 'VENTAS DIARIAS';
+  const DAILY_TAB_TITLE = 'VISTA DIARIA';
   const monthSuffix = formatMonthTabSuffix(targetMonthKey);
   const qResumen = `'RESUMEN ${monthSuffix}'`;
   const qVentas = `'VENTAS ${monthSuffix}'`;
-  const qDailyResumen = `'${DAILY_RESUMEN_TITLE}'`;
+  const qDaily = `'${DAILY_TAB_TITLE}'`;
 
-  const dailyResumenRes = await ensureTab(adapter, spreadsheetId, DAILY_RESUMEN_TITLE, cachedMeta, 0);
-  const dailyVentasRes = await ensureTab(adapter, spreadsheetId, DAILY_VENTAS_TITLE, cachedMeta, 1);
-  const dailyResumenTab = dailyResumenRes.tab;
-  const dailyVentasTab = dailyVentasRes.tab;
+  const dailyTabRes = await ensureTab(adapter, spreadsheetId, DAILY_TAB_TITLE, cachedMeta, 0);
+  const dailyTab = dailyTabRes.tab;
+  await adapter.ensureSheetColumnCapacity(spreadsheetId, dailyTab.sheetId, dailyTab.columnCount || 26, 28);
+  dailyTab.columnCount = Math.max(dailyTab.columnCount || 26, 28);
+
+  const oldSplitTabs = cachedMeta.sheets.filter((s) => {
+    const t = s.title.trim().toLowerCase().replace(/\s+/g, ' ');
+    return t === 'resumen diario' || t === 'ventas diarias';
+  });
 
   const needsTimezoneFix = cachedMeta.timeZone !== 'America/Panama';
-  if (!dailyResumenRes.isNew && !dailyVentasRes.isNew && !forceRefresh && !needsTimezoneFix) {
-    const markerRows = await adapter.readRange(spreadsheetId, `${qDailyResumen}!P1:P1`).catch(() => [] as string[][]);
+  if (!dailyTabRes.isNew && !forceRefresh && !needsTimezoneFix && oldSplitTabs.length === 0) {
+    const markerRows = await adapter.readRange(spreadsheetId, `${qDaily}!AA1:AA1`).catch(() => [] as string[][]);
     const currentMarker = String(markerRows?.[0]?.[0] || '').trim();
     if (currentMarker === targetMonthKey) {
       return;
     }
   }
 
-  let shouldInitSelector = dailyResumenRes.isNew;
+  let shouldInitSelector = dailyTabRes.isNew;
   if (!shouldInitSelector) {
-    const selectorRows = await adapter.readRange(spreadsheetId, `${qDailyResumen}!B2:B2`).catch(() => [] as string[][]);
+    const selectorRows = await adapter.readRange(spreadsheetId, `${qDaily}!B2:B2`).catch(() => [] as string[][]);
     const existingSelector = String(selectorRows?.[0]?.[0] || '').trim();
     if (!existingSelector) {
       shouldInitSelector = true;
@@ -662,38 +690,35 @@ async function ensureDailyViewTabs(
   }
 
   await adapter.batchClearRanges(spreadsheetId, [
-    `${qDailyResumen}!A8:J8`,
-    `${qDailyResumen}!P1:P40`,
-    `'${DAILY_VENTAS_TITLE}'!A7:N7`,
+    `${qDaily}!A8:Y8`,
+    `${qDaily}!AA1:AA40`,
   ]).catch(() => {});
 
-  const dailyDateExprDailyResumen =
+  const dailyDateExpr =
     `=IF(OR(B2="",B2="HOY (Automático)"),YEAR(TODAY())&"-"&RIGHT("0"&MONTH(TODAY()),2)&"-"&RIGHT("0"&DAY(TODAY()),2),IF(ISNUMBER(B2),YEAR(B2)&"-"&RIGHT("0"&MONTH(B2),2)&"-"&RIGHT("0"&DAY(B2),2),TRIM(B2&"")))`;
   const dailyDateListFormula =
     `=IFERROR(SORT(UNIQUE(FILTER(ARRAYFORMULA(IF(ISNUMBER(${qResumen}!A2:A),YEAR(${qResumen}!A2:A)&"-"&RIGHT("0"&MONTH(${qResumen}!A2:A),2)&"-"&RIGHT("0"&DAY(${qResumen}!A2:A),2),IF(${qResumen}!A2:A="","",${qResumen}!A2:A&""))),${qResumen}!A2:A<>"")),1,FALSE),"")`;
   const dailyResumenFilterFormula =
     `=IFNA(FILTER(${qResumen}!A2:J,ARRAYFORMULA(IF(ISNUMBER(${qResumen}!A2:A),YEAR(${qResumen}!A2:A)&"-"&RIGHT("0"&MONTH(${qResumen}!A2:A),2)&"-"&RIGHT("0"&DAY(${qResumen}!A2:A),2),${qResumen}!A2:A&""))=D2),{"Sin movimientos para esta fecha","","","","","","","","",""})`;
   const dailyVentasFilterFormula =
-    `=IFNA(FILTER(${qVentas}!A2:N,ARRAYFORMULA(IF(ISNUMBER(${qVentas}!B2:B),YEAR(${qVentas}!B2:B)&"-"&RIGHT("0"&MONTH(${qVentas}!B2:B),2)&"-"&RIGHT("0"&DAY(${qVentas}!B2:B),2),${qVentas}!B2:B&""))=B2),{"Sin ventas para esta fecha","","","","","","","","","","","","",""})`;
+    `=IFNA(FILTER(${qVentas}!A2:N,ARRAYFORMULA(IF(ISNUMBER(${qVentas}!B2:B),YEAR(${qVentas}!B2:B)&"-"&RIGHT("0"&MONTH(${qVentas}!B2:B),2)&"-"&RIGHT("0"&DAY(${qVentas}!B2:B),2),${qVentas}!B2:B&""))=D2),{"Sin ventas para esta fecha","","","","","","","","","","","","",""})`;
 
+  const bannerRow: (string | number)[] = ['VISTA DIARIA DE PALETS (PANAMÁ)', ...Array(24).fill('')];
   const writeItems: Array<{ range: string; values: (string | number)[][] }> = [
+    { range: `${qDaily}!A1:Y1`, values: [bannerRow] },
+    { range: `${qDaily}!A2:A2`, values: [['Consultar Fecha:']] },
     {
-      range: `${qDailyResumen}!A1:J1`,
-      values: [['RESUMEN DIARIO DE PALETS (PANAMÁ)', '', '', '', '', '', '', '', '', '']],
-    },
-    { range: `${qDailyResumen}!A2:A2`, values: [['Consultar Fecha:']] },
-    {
-      range: `${qDailyResumen}!C2:E2`,
+      range: `${qDaily}!C2:E2`,
       values: [[
         'Fecha Mostrada:',
-        dailyDateExprDailyResumen,
+        dailyDateExpr,
         '=IF(OR(B2="",B2="HOY (Automático)"),"AUTOMÁTICO (cambia solo a las 12:00 AM)","CONSULTA MANUAL (volver a HOY (Automático))")',
       ]],
     },
     {
-      range: `${qDailyResumen}!A4:F5`,
+      range: `${qDaily}!A4:H5`,
       values: [
-        ['Palets Vendidos ($1)', 'Combinaciones', 'Total Recaudado ($)', 'Premios ($)', 'Balance Neto ($)', 'N° Tickets'],
+        ['Palets ($1)', 'Combinaciones', 'Recaudado ($)', 'Premios ($)', 'Balance Neto ($)', 'N° Tickets', 'Jugadas Válidas', 'Anuladas'],
         [
           '=IFERROR(SUM(D8:D),0)',
           '=IFERROR(SUMPRODUCT(--(LEN(C8:C)>0)),0)',
@@ -701,42 +726,25 @@ async function ensureDailyViewTabs(
           '=IFERROR(SUM(F8:F),0)',
           '=IFERROR(SUM(G8:G),0)',
           '=IFERROR(SUM(H8:H),0)',
+          '=IFERROR(COUNTIF(W8:W,"VALIDA"),0)',
+          '=IFERROR(COUNTIF(W8:W,"ANULADA"),0)',
         ],
       ],
     },
-    { range: `${qDailyResumen}!A7:J7`, values: [RESUMEN_HEADERS] },
-    { range: `${qDailyResumen}!A8:A8`, values: [[dailyResumenFilterFormula]] },
+    { range: `${qDaily}!A6:A6`, values: [['RESUMEN DEL DÍA']] },
+    { range: `${qDaily}!L6:L6`, values: [['VENTAS DETALLADAS DEL DÍA']] },
+    { range: `${qDaily}!A7:J7`, values: [RESUMEN_HEADERS] },
+    { range: `${qDaily}!L7:Y7`, values: [VENTAS_HEADERS] },
+    { range: `${qDaily}!A8:A8`, values: [[dailyResumenFilterFormula]] },
+    { range: `${qDaily}!L8:L8`, values: [[dailyVentasFilterFormula]] },
     {
-      range: `${qDailyResumen}!P1:P3`,
+      range: `${qDaily}!AA1:AA3`,
       values: [[targetMonthKey], ['HOY (Automático)'], [dailyDateListFormula]],
     },
-    {
-      range: `'${DAILY_VENTAS_TITLE}'!A1:N1`,
-      values: [['VENTAS DIARIAS DE PALETS (PANAMÁ)', '', '', '', '', '', '', '', '', '', '', '', '', '']],
-    },
-    {
-      range: `'${DAILY_VENTAS_TITLE}'!A2:C2`,
-      values: [['Fecha Consultada:', `=${qDailyResumen}!D2`, `=${qDailyResumen}!E2`]],
-    },
-    {
-      range: `'${DAILY_VENTAS_TITLE}'!A4:E5`,
-      values: [
-        ['Jugadas Válidas', 'Palets ($1)', 'Recaudado ($)', 'Premios ($)', 'Anuladas'],
-        [
-          '=IFERROR(COUNTIF(L7:L,"VALIDA"),0)',
-          '=IFERROR(SUMIF(L7:L,"VALIDA",H7:H),0)',
-          '=IFERROR(SUMIF(L7:L,"VALIDA",J7:J),0)',
-          '=IFERROR(SUMIF(L7:L,"VALIDA",M7:M),0)',
-          '=IFERROR(COUNTIF(L7:L,"ANULADA"),0)',
-        ],
-      ],
-    },
-    { range: `'${DAILY_VENTAS_TITLE}'!A6:N6`, values: [VENTAS_HEADERS] },
-    { range: `'${DAILY_VENTAS_TITLE}'!A7:A7`, values: [[dailyVentasFilterFormula]] },
   ];
 
   if (shouldInitSelector) {
-    writeItems.push({ range: `${qDailyResumen}!B2:B2`, values: [['HOY (Automático)']] });
+    writeItems.push({ range: `${qDaily}!B2:B2`, values: [['HOY (Automático)']] });
   }
 
   await adapter.batchWriteRanges(spreadsheetId, writeItems);
@@ -752,37 +760,30 @@ async function ensureDailyViewTabs(
     cachedMeta.timeZone = 'America/Panama';
   }
 
-  for (let i = (dailyResumenTab.conditionalFormatsCount || 0) - 1; i >= 0; i--) {
-    requests.push({ deleteConditionalFormatRule: { sheetId: dailyResumenTab.sheetId, index: i } });
-  }
-  for (let i = (dailyVentasTab.conditionalFormatsCount || 0) - 1; i >= 0; i--) {
-    requests.push({ deleteConditionalFormatRule: { sheetId: dailyVentasTab.sheetId, index: i } });
+  for (let i = (dailyTab.conditionalFormatsCount || 0) - 1; i >= 0; i--) {
+    requests.push({ deleteConditionalFormatRule: { sheetId: dailyTab.sheetId, index: i } });
   }
 
-  for (let col = 0; col < RESUMEN_HEADERS.length; col++) {
-    requests.push(buildRepeatCellRequest(dailyResumenTab.sheetId, 0, col, HEADER_BG, true, true));
-    requests.push(buildRepeatCellRequest(dailyResumenTab.sheetId, 6, col, HEADER_BG, true, true));
+  for (let col = 0; col < 25; col++) {
+    if (col === 10) continue; // columna K separadora
+    requests.push(buildRepeatCellRequest(dailyTab.sheetId, 0, col, HEADER_BG, true, true));
+    requests.push(buildRepeatCellRequest(dailyTab.sheetId, 6, col, HEADER_BG, true, true));
   }
-  for (let col = 0; col < 6; col++) {
-    requests.push(buildRepeatCellRequest(dailyResumenTab.sheetId, 3, col, HEADER_BG, true, true));
-    requests.push(buildRepeatCellRequest(dailyResumenTab.sheetId, 4, col, WHITE_BG, true, false));
-  }
-  requests.push(buildRepeatCellRequest(dailyResumenTab.sheetId, 1, 1, YELLOW_BG, true, false));
+  requests.push(buildRepeatCellRequest(dailyTab.sheetId, 0, 10, HEADER_BG, true, true));
 
-  for (let col = 0; col < VENTAS_HEADERS.length; col++) {
-    requests.push(buildRepeatCellRequest(dailyVentasTab.sheetId, 0, col, HEADER_BG, true, true));
-    requests.push(buildRepeatCellRequest(dailyVentasTab.sheetId, 5, col, HEADER_BG, true, true));
+  for (let col = 0; col < 8; col++) {
+    requests.push(buildRepeatCellRequest(dailyTab.sheetId, 3, col, HEADER_BG, true, true));
+    requests.push(buildRepeatCellRequest(dailyTab.sheetId, 4, col, WHITE_BG, true, false));
   }
-  for (let col = 0; col < 5; col++) {
-    requests.push(buildRepeatCellRequest(dailyVentasTab.sheetId, 3, col, HEADER_BG, true, true));
-    requests.push(buildRepeatCellRequest(dailyVentasTab.sheetId, 4, col, WHITE_BG, true, false));
-  }
+  requests.push(buildRepeatCellRequest(dailyTab.sheetId, 1, 1, YELLOW_BG, true, false));
+  requests.push(buildRepeatCellRequest(dailyTab.sheetId, 5, 0, WHITE_BG, true, false));
+  requests.push(buildRepeatCellRequest(dailyTab.sheetId, 5, 11, WHITE_BG, true, false));
 
   requests.push(
     {
       setDataValidation: {
         range: {
-          sheetId: dailyResumenTab.sheetId,
+          sheetId: dailyTab.sheetId,
           startRowIndex: 1,
           endRowIndex: 2,
           startColumnIndex: 1,
@@ -791,7 +792,7 @@ async function ensureDailyViewTabs(
         rule: {
           condition: {
             type: 'ONE_OF_RANGE',
-            values: [{ userEnteredValue: `=${qDailyResumen}!$P$2:$P$40` }],
+            values: [{ userEnteredValue: `=${qDaily}!$AA$2:$AA$40` }],
           },
           showCustomUi: true,
           strict: false,
@@ -800,20 +801,21 @@ async function ensureDailyViewTabs(
     },
     {
       updateDimensionProperties: {
-        range: { sheetId: dailyResumenTab.sheetId, dimension: 'COLUMNS', startIndex: 15, endIndex: 16 },
+        range: { sheetId: dailyTab.sheetId, dimension: 'COLUMNS', startIndex: 26, endIndex: 27 },
         properties: { hiddenByUser: true },
         fields: 'hiddenByUser',
       },
     },
     {
-      updateSheetProperties: {
-        properties: { sheetId: dailyResumenTab.sheetId, index: 0, gridProperties: { frozenRowCount: 7 } },
-        fields: 'index,gridProperties.frozenRowCount',
+      updateDimensionProperties: {
+        range: { sheetId: dailyTab.sheetId, dimension: 'COLUMNS', startIndex: 10, endIndex: 11 },
+        properties: { pixelSize: 28 },
+        fields: 'pixelSize',
       },
     },
     {
       updateSheetProperties: {
-        properties: { sheetId: dailyVentasTab.sheetId, index: 1, gridProperties: { frozenRowCount: 6 } },
+        properties: { sheetId: dailyTab.sheetId, index: 0, gridProperties: { frozenRowCount: 7 } },
         fields: 'index,gridProperties.frozenRowCount',
       },
     }
@@ -824,30 +826,37 @@ async function ensureDailyViewTabs(
   const cancelFg = { red: 0.78, green: 0.13, blue: 0.13 };
 
   requests.push(
-    buildConditionalFormatRule(dailyResumenTab.sheetId, 4, 5, 4, 5, '=E5<0', RED_BG, true, lossFg),
-    buildConditionalFormatRule(dailyResumenTab.sheetId, 4, 5, 4, 5, '=E5>=0', GREEN_BG, true, winFg),
-    buildConditionalFormatRule(dailyResumenTab.sheetId, 7, 2000, 2, 3, '=REGEXMATCH($J8&"","VENTAS")', YELLOW_BG, true),
-    buildConditionalFormatRule(dailyResumenTab.sheetId, 7, 2000, 9, 10, '=REGEXMATCH($J8&"","VENTAS")', YELLOW_BG, true),
-    buildConditionalFormatRule(dailyResumenTab.sheetId, 7, 2000, 5, 6, '=AND(ISNUMBER($F8),$F8>0)', RED_BG, true, lossFg),
-    buildConditionalFormatRule(dailyResumenTab.sheetId, 7, 2000, 6, 7, '=AND(ISNUMBER($G8),$G8<0)', RED_BG, true, lossFg),
-    buildConditionalFormatRule(dailyResumenTab.sheetId, 7, 2000, 6, 7, '=AND(ISNUMBER($G8),$G8>=0,LEN($C8&"")>0)', WHITE_BG, true, winFg),
-    buildConditionalFormatRule(dailyVentasTab.sheetId, 6, 5000, 0, 14, '=$L7="ANULADA"', WHITE_BG, false, cancelFg),
+    buildConditionalFormatRule(dailyTab.sheetId, 4, 5, 4, 5, '=E5<0', RED_BG, true, lossFg),
+    buildConditionalFormatRule(dailyTab.sheetId, 4, 5, 4, 5, '=E5>=0', GREEN_BG, true, winFg),
+    buildConditionalFormatRule(dailyTab.sheetId, 7, 2000, 2, 3, '=REGEXMATCH($J8&"","VENTAS")', YELLOW_BG, true),
+    buildConditionalFormatRule(dailyTab.sheetId, 7, 2000, 9, 10, '=REGEXMATCH($J8&"","VENTAS")', YELLOW_BG, true),
+    buildConditionalFormatRule(dailyTab.sheetId, 7, 2000, 5, 6, '=AND(ISNUMBER($F8),$F8>0)', RED_BG, true, lossFg),
+    buildConditionalFormatRule(dailyTab.sheetId, 7, 2000, 6, 7, '=AND(ISNUMBER($G8),$G8<0)', RED_BG, true, lossFg),
+    buildConditionalFormatRule(dailyTab.sheetId, 7, 2000, 6, 7, '=AND(ISNUMBER($G8),$G8>=0,LEN($C8&"")>0)', WHITE_BG, true, winFg),
+    buildConditionalFormatRule(dailyTab.sheetId, 7, 5000, 11, 25, '=$W8="ANULADA"', WHITE_BG, false, cancelFg),
     buildConditionalFormatRule(
-      dailyVentasTab.sheetId,
-      6,
+      dailyTab.sheetId,
+      7,
       5000,
-      5,
-      6,
-      '=AND($L7="VALIDA",SUMIFS($H$7:$H,$D$7:$D,$D7,$F$7:$F,$F7,$L$7:$L,"VALIDA")>=2)',
+      16,
+      17,
+      '=AND($W8="VALIDA",SUMIFS($S$8:$S,$O$8:$O,$O8,$Q$8:$Q,$Q8,$W$8:$W,"VALIDA")>=2)',
       YELLOW_BG,
       true
     ),
-    buildConditionalFormatRule(dailyVentasTab.sheetId, 6, 5000, 12, 14, '=AND($L7="VALIDA",ISNUMBER($M7),$M7>0)', RED_BG, true, lossFg)
+    buildConditionalFormatRule(dailyTab.sheetId, 7, 5000, 23, 25, '=AND($W8="VALIDA",ISNUMBER($X8),$X8>0)', RED_BG, true, lossFg)
   );
 
+  for (const oldTab of oldSplitTabs) {
+    requests.push({ deleteSheet: { sheetId: oldTab.sheetId } });
+  }
+
   await adapter.batchUpdateRequests(spreadsheetId, requests);
-  dailyResumenTab.conditionalFormatsCount = 7;
-  dailyVentasTab.conditionalFormatsCount = 3;
+  dailyTab.conditionalFormatsCount = 10;
+  if (oldSplitTabs.length > 0) {
+    const removedIds = new Set(oldSplitTabs.map((t) => t.sheetId));
+    cachedMeta.sheets = cachedMeta.sheets.filter((s) => !removedIds.has(s.sheetId));
+  }
 }
 
 async function fetchMonthPaletTickets(supabaseAdmin: SupabaseClient, monthKey: string): Promise<PaletTicketRow[]> {
@@ -1373,7 +1382,7 @@ async function syncMonthlyTabs(
         if (keepMonthlyIds.has(s.sheetId)) continue;
         const normTitle = s.title.trim().toLowerCase().replace(/\s+/g, ' ');
         if (/^(ventas|resumen)\s+[a-z]{3}\s+\d{4}$/i.test(normTitle)) continue;
-        if (normTitle === 'resumen diario' || normTitle === 'ventas diarias') continue;
+        if (normTitle === 'vista diaria' || normTitle === 'resumen diario' || normTitle === 'ventas diarias') continue;
         if (
           legacyTabIds.has(s.sheetId) ||
           legacyTabNames.has(normTitle) ||
