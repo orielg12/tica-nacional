@@ -648,6 +648,24 @@ function buildConditionalFormatRule(
   };
 }
 
+function buildNumberFormatRequest(
+  sheetId: number,
+  startRowIndex: number,
+  endRowIndex: number,
+  startColumnIndex: number,
+  endColumnIndex: number,
+  type: 'DATE' | 'TIME' | 'NUMBER' | 'CURRENCY' | 'TEXT',
+  pattern: string
+): Record<string, unknown> {
+  return {
+    repeatCell: {
+      range: { sheetId, startRowIndex, endRowIndex, startColumnIndex, endColumnIndex },
+      cell: { userEnteredFormat: { numberFormat: { type, pattern } } },
+      fields: 'userEnteredFormat.numberFormat',
+    },
+  };
+}
+
 async function ensureDailyViewTabs(
   adapter: SheetsAdapter,
   spreadsheetId: string,
@@ -656,6 +674,7 @@ async function ensureDailyViewTabs(
   forceRefresh = false
 ) {
   const DAILY_TAB_TITLE = 'VISTA DIARIA';
+  const expectedMarker = `${targetMonthKey}:v2`;
   const monthSuffix = formatMonthTabSuffix(targetMonthKey);
   const qResumen = `'RESUMEN ${monthSuffix}'`;
   const qVentas = `'VENTAS ${monthSuffix}'`;
@@ -665,6 +684,7 @@ async function ensureDailyViewTabs(
   const dailyTab = dailyTabRes.tab;
   await adapter.ensureSheetColumnCapacity(spreadsheetId, dailyTab.sheetId, dailyTab.columnCount || 26, 28);
   dailyTab.columnCount = Math.max(dailyTab.columnCount || 26, 28);
+  const maxRows = dailyTab.rowCount || 2000;
 
   const oldSplitTabs = cachedMeta.sheets.filter((s) => {
     const t = s.title.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -675,7 +695,7 @@ async function ensureDailyViewTabs(
   if (!dailyTabRes.isNew && !forceRefresh && !needsTimezoneFix && oldSplitTabs.length === 0) {
     const markerRows = await adapter.readRange(spreadsheetId, `${qDaily}!AA1:AA1`).catch(() => [] as string[][]);
     const currentMarker = String(markerRows?.[0]?.[0] || '').trim();
-    if (currentMarker === targetMonthKey) {
+    if (currentMarker === expectedMarker) {
       return;
     }
   }
@@ -739,7 +759,7 @@ async function ensureDailyViewTabs(
     { range: `${qDaily}!L8:L8`, values: [[dailyVentasFilterFormula]] },
     {
       range: `${qDaily}!AA1:AA3`,
-      values: [[targetMonthKey], ['HOY (Automático)'], [dailyDateListFormula]],
+      values: [[expectedMarker], ['HOY (Automático)'], [dailyDateListFormula]],
     },
   ];
 
@@ -826,25 +846,39 @@ async function ensureDailyViewTabs(
   const cancelFg = { red: 0.78, green: 0.13, blue: 0.13 };
 
   requests.push(
+    buildNumberFormatRequest(dailyTab.sheetId, 1, 2, 1, 2, 'TEXT', '@'),
+    buildNumberFormatRequest(dailyTab.sheetId, 1, 2, 3, 4, 'TEXT', '@'),
+    buildNumberFormatRequest(dailyTab.sheetId, 4, 5, 0, 2, 'NUMBER', '#,##0'),
+    buildNumberFormatRequest(dailyTab.sheetId, 4, 5, 2, 5, 'CURRENCY', '"$"#,##0.00'),
+    buildNumberFormatRequest(dailyTab.sheetId, 4, 5, 5, 8, 'NUMBER', '#,##0'),
+    buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 0, 1, 'DATE', 'yyyy-mm-dd'),
+    buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 3, 4, 'NUMBER', '#,##0'),
+    buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 4, 7, 'CURRENCY', '"$"#,##0.00'),
+    buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 7, 8, 'NUMBER', '#,##0'),
+    buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 12, 13, 'DATE', 'yyyy-mm-dd'),
+    buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 13, 14, 'TIME', 'hh:mm:ss'),
+    buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 17, 19, 'NUMBER', '#,##0'),
+    buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 19, 21, 'CURRENCY', '"$"#,##0.00'),
+    buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 23, 24, 'CURRENCY', '"$"#,##0.00'),
     buildConditionalFormatRule(dailyTab.sheetId, 4, 5, 4, 5, '=E5<0', RED_BG, true, lossFg),
     buildConditionalFormatRule(dailyTab.sheetId, 4, 5, 4, 5, '=E5>=0', GREEN_BG, true, winFg),
-    buildConditionalFormatRule(dailyTab.sheetId, 7, 2000, 2, 3, '=REGEXMATCH($J8&"","VENTAS")', YELLOW_BG, true),
-    buildConditionalFormatRule(dailyTab.sheetId, 7, 2000, 9, 10, '=REGEXMATCH($J8&"","VENTAS")', YELLOW_BG, true),
-    buildConditionalFormatRule(dailyTab.sheetId, 7, 2000, 5, 6, '=AND(ISNUMBER($F8),$F8>0)', RED_BG, true, lossFg),
-    buildConditionalFormatRule(dailyTab.sheetId, 7, 2000, 6, 7, '=AND(ISNUMBER($G8),$G8<0)', RED_BG, true, lossFg),
-    buildConditionalFormatRule(dailyTab.sheetId, 7, 2000, 6, 7, '=AND(ISNUMBER($G8),$G8>=0,LEN($C8&"")>0)', WHITE_BG, true, winFg),
-    buildConditionalFormatRule(dailyTab.sheetId, 7, 5000, 11, 25, '=$W8="ANULADA"', WHITE_BG, false, cancelFg),
+    buildConditionalFormatRule(dailyTab.sheetId, 7, maxRows, 2, 3, '=REGEXMATCH($J8&"","VENTAS")', YELLOW_BG, true),
+    buildConditionalFormatRule(dailyTab.sheetId, 7, maxRows, 9, 10, '=REGEXMATCH($J8&"","VENTAS")', YELLOW_BG, true),
+    buildConditionalFormatRule(dailyTab.sheetId, 7, maxRows, 5, 6, '=AND(ISNUMBER($F8),$F8>0)', RED_BG, true, lossFg),
+    buildConditionalFormatRule(dailyTab.sheetId, 7, maxRows, 6, 7, '=AND(ISNUMBER($G8),$G8<0)', RED_BG, true, lossFg),
+    buildConditionalFormatRule(dailyTab.sheetId, 7, maxRows, 6, 7, '=AND(ISNUMBER($G8),$G8>=0,LEN($C8&"")>0)', WHITE_BG, true, winFg),
+    buildConditionalFormatRule(dailyTab.sheetId, 7, maxRows, 11, 25, '=$W8="ANULADA"', WHITE_BG, false, cancelFg),
     buildConditionalFormatRule(
       dailyTab.sheetId,
       7,
-      5000,
+      maxRows,
       16,
       17,
       '=AND($W8="VALIDA",SUMIFS($S$8:$S,$O$8:$O,$O8,$Q$8:$Q,$Q8,$W$8:$W,"VALIDA")>=2)',
       YELLOW_BG,
       true
     ),
-    buildConditionalFormatRule(dailyTab.sheetId, 7, 5000, 23, 25, '=AND($W8="VALIDA",ISNUMBER($X8),$X8>0)', RED_BG, true, lossFg)
+    buildConditionalFormatRule(dailyTab.sheetId, 7, maxRows, 23, 25, '=AND($W8="VALIDA",ISNUMBER($X8),$X8>0)', RED_BG, true, lossFg)
   );
 
   for (const oldTab of oldSplitTabs) {
