@@ -288,10 +288,15 @@ export default function VendorSettlement() {
     }
   };
 
+  const subAdminUsersCount = isSubAdmin ? store.users.length : 0;
+
   useEffect(() => {
+    if (store.users.length === 0) {
+      store.fetchUsers();
+    }
     loadSettlementData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDate]);
+  }, [selectedDate, subAdminUsersCount]);
 
   // Toggle settled status
   const handleToggleSettled = (summary: VendorSummary) => {

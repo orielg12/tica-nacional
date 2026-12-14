@@ -1,4 +1,4 @@
-import { getStartOfDayUTC, getEndOfDayUTC, getPanamaLocalISODate, formatPanamaTime } from '../../utils/dateUtils';
+import { getStartOfPanamaDayUTC, getEndOfPanamaDayUTC, getPanamaLocalISODate, formatPanamaTime } from '../../utils/dateUtils';
 import { isGranjitaLottery, LOTTERY_SCHEDULE } from '../../utils/lotteryRules';
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../utils/supabase';
@@ -27,6 +27,7 @@ export default function AdminReports() {
   const [paletPayouts, setPaletPayouts] = useState<PaletPayoutRecord[]>([]);
   const [paletCommissionPct, setPaletCommissionPct] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   
   // Debounce ref para agrupar múltiples eventos Realtime y evitar recargas masivas
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -35,7 +36,7 @@ export default function AdminReports() {
   const [startDate, setStartDate] = useState(getPanamaLocalISODate());
   const [endDate, setEndDate] = useState(getPanamaLocalISODate());
   const [selectedVendor, setSelectedVendor] = useState<string>('all');
-  const [selectedModality, setSelectedModality] = useState<'all' | '0.20' | '0.25' | 'palets'>('all');
+  const [selectedModality, setSelectedModality] = useState<'all' | 'traditional' | '0.20' | '0.25' | 'palets'>('all');
   const [selectedGranjita, setSelectedGranjita] = useState<'all' | 'no_granjita' | 'only_granjita'>('all');
   const [expandedVendor, setExpandedVendor] = useState<string | null>(null);
 
@@ -50,17 +51,21 @@ export default function AdminReports() {
 
   const fetchGlobalSales = async () => {
     setLoading(true);
+    setFetchError(null);
     try {
-      // Paginación en bloques de 1000 para traer el 100% de los tickets sin topar en el límite de Supabase
+      const rangeStartUTC = getStartOfPanamaDayUTC(startDate);
+      const rangeEndUTC = getEndOfPanamaDayUTC(endDate);
+
+      // 1. Traer tickets sin join anidado para evitar statement timeout (57014) en rangos largos
       const allTicketsData: any[] = [];
       let from = 0;
       const step = 1000;
       while (true) {
         let query = supabase
           .from('tickets')
-          .select('id, created_at, vendor_id, client_name, total_amount, status, ticket_numbers(amount, draw_id, number_played)')
-          .gte('created_at', getStartOfDayUTC(startDate))
-          .lte('created_at', getEndOfDayUTC(endDate))
+          .select('id, created_at, vendor_id, client_name, total_amount, status')
+          .gte('created_at', rangeStartUTC)
+          .lte('created_at', rangeEndUTC)
           .order('created_at', { ascending: false })
           .range(from, from + step - 1);
 
@@ -69,35 +74,98 @@ export default function AdminReports() {
         }
 
         const { data, error } = await query;
-        if (error || !data || data.length === 0) break;
+        if (error) {
+          throw new Error(`Error al consultar tickets: ${error.message}`);
+        }
+        if (!data || data.length === 0) break;
         allTicketsData.push(...data);
         if (data.length < step) break;
         from += step;
       }
-        
-      const { data: coversData } = await supabase
+
+      const { data: coversData, error: coversErr } = await supabase
         .from('covers')
         .select('excess_amount')
-        .gte('created_at', getStartOfDayUTC(startDate))
-        .lte('created_at', getEndOfDayUTC(endDate));
+        .gte('created_at', rangeStartUTC)
+        .lte('created_at', rangeEndUTC);
+      if (coversErr) {
+        console.warn('Error cargando covers:', coversErr);
+      }
 
       if (allTicketsData.length > 0) {
-        setTickets(allTicketsData);
-        
         const ticketIds = allTicketsData.map(t => t.id);
-        const chunkSize = 100;
-        const chunks: string[][] = [];
-        for (let i = 0; i < ticketIds.length; i += chunkSize) {
-          chunks.push(ticketIds.slice(i, i + chunkSize));
+
+        // 2. Cargar ticket_numbers por lotes pequeños (evita timeout y truncamiento de 1000 filas)
+        const tnMap: Record<string, Array<{ amount: number; draw_id: string; number_played: string }>> = {};
+        const tnChunkSize = 40;
+        const tnChunks: string[][] = [];
+        for (let i = 0; i < ticketIds.length; i += tnChunkSize) {
+          tnChunks.push(ticketIds.slice(i, i + tnChunkSize));
         }
-        const payoutPromises = chunks.map(chunk =>
-          supabase
-            .from('payouts')
-            .select('ticket_id, amount, paid_by')
-            .in('ticket_id', chunk)
-        );
-        const results = await Promise.all(payoutPromises);
-        const allPayouts = results.flatMap(r => r.data || []);
+
+        const concurrency = 6;
+        for (let i = 0; i < tnChunks.length; i += concurrency) {
+          const batch = tnChunks.slice(i, i + concurrency);
+          await Promise.all(
+            batch.map(async (chunk) => {
+              let offset = 0;
+              const pageSize = 1000;
+              while (true) {
+                const { data: tnData, error: tnErr } = await supabase
+                  .from('ticket_numbers')
+                  .select('ticket_id, amount, draw_id, number_played')
+                  .in('ticket_id', chunk)
+                  .range(offset, offset + pageSize - 1);
+                if (tnErr) {
+                  throw new Error(`Error al consultar jugadas: ${tnErr.message}`);
+                }
+                if (!tnData || tnData.length === 0) break;
+                (tnData as Array<{ ticket_id: string; amount: number; draw_id: string; number_played: string }>).forEach((tn) => {
+                  if (!tnMap[tn.ticket_id]) tnMap[tn.ticket_id] = [];
+                  tnMap[tn.ticket_id].push({
+                    amount: tn.amount,
+                    draw_id: tn.draw_id,
+                    number_played: tn.number_played,
+                  });
+                });
+                if (tnData.length < pageSize) break;
+                offset += pageSize;
+              }
+            })
+          );
+        }
+
+        const hydratedTickets = allTicketsData.map(t => ({
+          ...t,
+          ticket_numbers: tnMap[t.id] || [],
+        }));
+        setTickets(hydratedTickets);
+
+        // 3. Cargar payouts por lotes con concurrencia controlada
+        const payoutChunkSize = 100;
+        const payoutChunks: string[][] = [];
+        for (let i = 0; i < ticketIds.length; i += payoutChunkSize) {
+          payoutChunks.push(ticketIds.slice(i, i + payoutChunkSize));
+        }
+        const allPayouts: Array<{ ticket_id: string; amount: number | string; paid_by: string | null }> = [];
+        for (let i = 0; i < payoutChunks.length; i += concurrency) {
+          const batch = payoutChunks.slice(i, i + concurrency);
+          const results = await Promise.all(
+            batch.map(chunk =>
+              supabase
+                .from('payouts')
+                .select('ticket_id, amount, paid_by')
+                .in('ticket_id', chunk)
+            )
+          );
+          results.forEach(r => {
+            if (r.error) {
+              console.warn('Error cargando payouts:', r.error);
+            } else if (r.data) {
+              allPayouts.push(...(r.data as Array<{ ticket_id: string; amount: number | string; paid_by: string | null }>));
+            }
+          });
+        }
         setPayouts(allPayouts);
       } else {
         setTickets([]);
@@ -117,12 +185,16 @@ export default function AdminReports() {
       setPaletTickets(pTickets);
       setPaletCommissionPct(pCfg.vendorCommissionPct ?? 0);
       setPaletPayouts(pPayouts);
-    } catch (err) {
-      console.error(err);
+    } catch (err: unknown) {
+      console.error('Error en fetchGlobalSales:', err);
+      const message = err instanceof Error ? err.message : 'Error al cargar el reporte desde el servidor.';
+      setFetchError(message);
     } finally {
       setLoading(false);
     }
   };
+
+  const subAdminUsersCount = isSubAdmin ? store.users.length : 0;
 
   useEffect(() => {
     store.fetchUsers();
@@ -145,7 +217,7 @@ export default function AdminReports() {
       if (debounceRef.current) clearTimeout(debounceRef.current);
       supabase.removeChannel(channel);
     };
-  }, [startDate, endDate]);
+  }, [startDate, endDate, subAdminUsersCount]);
 
 
   // --- CALCULOS GLOBALES ---
@@ -502,13 +574,13 @@ export default function AdminReports() {
   const displayCancelledCount =
     selectedModality === 'palets'
       ? (selectedGranjita === 'all' ? cancelledPaletTickets.length : 0)
-      : selectedModality === 'all'
+      : selectedModality === 'all' || selectedModality === 'traditional'
         ? baseCancelledCount + (includePaletsInGeneral ? cancelledPaletTickets.length : 0)
         : 0;
   const displayCancelledAmount =
     selectedModality === 'palets'
       ? (selectedGranjita === 'all' ? paletCancelledAmount : 0)
-      : selectedModality === 'all'
+      : selectedModality === 'all' || selectedModality === 'traditional'
         ? baseCancelledAmount + (includePaletsInGeneral ? paletCancelledAmount : 0)
         : 0;
   const displayTotalIssued = displayActiveCount + displayCancelledCount;
@@ -742,6 +814,7 @@ export default function AdminReports() {
               style={{ padding: '0.8rem', borderRadius: '6px', border: '1px solid #3b82f6', width: '100%', fontSize: '0.95rem', backgroundColor: '#eff6ff', fontWeight: 'bold', color: '#1e40af' }}
             >
                <option value="all">Todas (Tradicional + PALETS)</option>
+               <option value="traditional">🏛️ Solo Tradicional ($0.20 + $0.25)</option>
                <option value="0.20">Solo Modalidad $0.20</option>
                <option value="0.25">Solo Modalidad $0.25</option>
                <option value="palets">🎯 Solo PALETS ($1.00)</option>
@@ -767,6 +840,13 @@ export default function AdminReports() {
             <Calendar size={18} /> {loading ? 'Calculando...' : 'Filtrar Periodo'}
          </button>
       </div>
+
+      {fetchError && (
+        <div style={{ backgroundColor: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', padding: '1rem 1.25rem', borderRadius: '8px', marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '0.6rem', fontWeight: 600 }}>
+          <AlertCircle size={20} />
+          <span>{fetchError}</span>
+        </div>
+      )}
 
       {/* GLOBAL SUMMARY (OPERATIVO) */}
       <div className="rpt-cards-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1.5rem', marginBottom: '1.5rem' }}>
@@ -888,7 +968,13 @@ export default function AdminReports() {
       <div className="rpt-money-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1.5rem', marginBottom: '2rem' }}>
          <div style={{ backgroundColor: '#fff', padding: '1.6rem', borderRadius: '8px', boxShadow: '0 4px 6px rgba(0,0,0,0.04)', borderLeft: '5px solid #3b82f6' }}>
             <p style={{ margin: 0, fontSize: '0.85rem', color: '#6c757d', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '1px' }}>
-               {selectedModality !== 'all' ? `Venta ($${selectedModality})` : (isGlobal ? "Venta Bruta Global" : "Venta Bruta Cajero")}
+               {selectedModality === 'traditional'
+                 ? 'Venta Solo Tradicional'
+                 : selectedModality === 'palets'
+                   ? 'Venta PALETS ($1.00)'
+                   : selectedModality !== 'all'
+                     ? `Venta ($${selectedModality})`
+                     : (isGlobal ? "Venta Bruta Global" : "Venta Bruta Cajero")}
             </p>
             <h3 style={{ margin: '0.5rem 0 0 0', fontSize: '2.3rem', fontWeight: 800, color: '#17233D' }}>${displayGross.toFixed(2)}</h3>
          </div>

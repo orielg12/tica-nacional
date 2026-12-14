@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useStore } from '../../store/useStore';
 import { supabase } from '../../utils/supabase';
-import { getStartOfDayUTC, getEndOfDayUTC, getPanamaLocalISODate } from '../../utils/dateUtils';
+import { getStartOfPanamaDayUTC, getEndOfPanamaDayUTC, getPanamaLocalISODate } from '../../utils/dateUtils';
 import { Handshake, Download, FileSpreadsheet, TrendingUp, TrendingDown, DollarSign, PieChart, BarChart3, RefreshCw, ShieldCheck, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
@@ -142,9 +142,9 @@ export default function PartnerReports() {
       while (true) {
         const { data, error } = await supabase
           .from('tickets')
-          .select('id, created_at, vendor_id, total_amount, status, ticket_numbers(amount)')
-          .gte('created_at', getStartOfDayUTC(startDate))
-          .lte('created_at', getEndOfDayUTC(endDate))
+          .select('id, created_at, vendor_id, total_amount, status')
+          .gte('created_at', getStartOfPanamaDayUTC(startDate))
+          .lte('created_at', getEndOfPanamaDayUTC(endDate))
           .order('created_at', { ascending: false })
           .range(from, from + step - 1);
         if (error || !data || data.length === 0) break;
