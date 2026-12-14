@@ -56,18 +56,26 @@ export default function AdminLayout() {
       })
       .subscribe();
 
-    // Sincronización inteligente de resultados: cada 3 minutos, para cuando todos están completos
-    let syncStopped = false;
+    // Sincronización inteligente de resultados: cada 3 minutos, se pausa al completar el día y se reactiva al cambiar de día en Panamá
+    let unmounted = false;
+    let lastSyncDate = getPanamaLocalISODate();
+    let completedForDate = false;
     const runSync = () => {
-      if (syncStopped) return;
+      if (unmounted) return;
+      const panamaToday = getPanamaLocalISODate();
+      if (panamaToday !== lastSyncDate) {
+        lastSyncDate = panamaToday;
+        completedForDate = false;
+      }
+      if (completedForDate) return;
+
       import('../../services/autoResultsService').then(mod => {
-        mod.syncAutoResults().then(statuses => {
-          // Si todos los sorteos configurados tienen resultado, parar polling
+        if (unmounted) return;
+        mod.syncAutoResults(panamaToday).then(statuses => {
           const pending = statuses.filter(s => s.status === 'pending' && !s.winningNumber);
           if (statuses.length > 0 && pending.length === 0) {
-            console.log('[AdminLayout] Todos los resultados completos, deteniendo polling');
-            syncStopped = true;
-            clearInterval(syncInterval);
+            console.log(`[AdminLayout] Resultados completos para ${panamaToday}, pausando hasta el próximo día`);
+            completedForDate = true;
           }
         }).catch(err => console.warn('Auto sync error:', err));
       });
@@ -79,7 +87,7 @@ export default function AdminLayout() {
       if (resultsSyncTimer) clearTimeout(resultsSyncTimer);
       supabase.removeChannel(channel);
       supabase.removeChannel(resultsChannel);
-      syncStopped = true;
+      unmounted = true;
       clearInterval(syncInterval);
     };
   }, []);

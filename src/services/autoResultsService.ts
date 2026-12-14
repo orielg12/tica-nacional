@@ -271,7 +271,7 @@ async function fetchLoteriasDominicanasData(targetDate: string): Promise<Record<
     }
 
     // 2. Si la API no retorna resultados, consultar HTML / payload de https://loteriasdominicanas.com/
-    if (Object.keys(map).length === 0) {
+    if (Object.keys(map).length === 0 && targetDate === getPanamaLocalISODate()) {
       console.log(`[autoResultsService] Intentando fallback HTML en loteriasdominicanas.com...`);
       const pageRes = await fetch('https://loteriasdominicanas.com/', {
         headers: {
@@ -315,9 +315,11 @@ function parseSessionsArray(sessions: any[], map: Record<string, string>, target
     const rawScores = Array.isArray(sess.score[0]) ? sess.score[0] : sess.score;
     if (!Array.isArray(rawScores) || rawScores.length < 3) continue;
 
-    const num1 = String(rawScores[0]).padStart(2, '0');
-    const num2 = String(rawScores[1]).padStart(2, '0');
-    const num3 = String(rawScores[2]).padStart(2, '0');
+    const s0 = String(rawScores[0] ?? '').trim(); const s1 = String(rawScores[1] ?? '').trim(); const s2 = String(rawScores[2] ?? '').trim();
+    if (!/^\d{1,2}$/.test(s0) || !/^\d{1,2}$/.test(s1) || !/^\d{1,2}$/.test(s2)) continue;
+    const num1 = s0.padStart(2, '0');
+    const num2 = s1.padStart(2, '0');
+    const num3 = s2.padStart(2, '0');
     const formattedWinner = `${num1}-${num2}-${num3}`;
 
     // 1. Intentar mapear por game_id explícito
@@ -394,6 +396,11 @@ function parseLdPageHTML(html: string, map: Record<string, string>) {
  * - 4:00 PM Panamá (3:00 PM HN):   4pm-honduras
  * - 10:00 PM Panamá (9:00 PM HN):  10pm-honduras
  */
+function formatStrictTwoDigits(val: unknown): string | null {
+  const s = String(val ?? '').trim();
+  return /^\d{1,2}$/.test(s) ? s.padStart(2, '0') : null;
+}
+
 async function fetchHondurasData(targetDate: string): Promise<Record<string, string>> {
   const map: Record<string, string> = {};
 
@@ -436,20 +443,23 @@ async function fetchHondurasData(targetDate: string): Promise<Record<string, str
         if (numPart) dSymMap[o.id] = numPart.padStart(2, '0');
       });
 
-      const dSession = dData.game.sessions?.[0];
+      const dSession = (dData.game.sessions || []).find((s: any) => typeof s?.date === 'string' && s.date.startsWith(targetDate));
       const dDateMatches = dSession?.date && dSession.date.startsWith(targetDate);
       const dToken = dSession?.score?.[0]?.[0];
       const dWinner = dToken ? dSymMap[dToken] : null;
 
       // 2. Extraer Premia 2 (2do y 3er Premio)
-      const pSession = pData.game.sessions?.[0];
+      const pSession = (pData.game.sessions || []).find((s: any) => typeof s?.date === 'string' && s.date.startsWith(targetDate));
       const pDateMatches = pSession?.date && pSession.date.startsWith(targetDate);
       const pScores = pSession?.score?.[0] || [];
 
-      if (dDateMatches && pDateMatches && dWinner && pScores.length >= 2 && pScores[0] && pScores[1]) {
-        const p1 = String(dWinner).padStart(2, '0');
-        const p2 = String(pScores[0]).padStart(2, '0');
-        const p3 = String(pScores[1]).padStart(2, '0');
+      const p1 = formatStrictTwoDigits(dWinner);
+      const p2 = formatStrictTwoDigits(pScores[0]);
+      const p3 = formatStrictTwoDigits(pScores[1]);
+      if (dDateMatches && pDateMatches && p1 && p2 && p3) {
+        // p1, p2, p3 validados arriba
+
+
         const fullResult = `${p1}-${p2}-${p3}`;
         map[cfg.drawId] = fullResult;
         console.log(`[autoResultsService] ✅ Honduras ${cfg.drawId} confirmado para ${targetDate}: ${fullResult}`);
@@ -513,20 +523,23 @@ async function fetchNicaraguaData(targetDate: string): Promise<Record<string, st
         if (numPart) dSymMap[o.id] = numPart.padStart(2, '0');
       });
 
-      const dSession = dData.game.sessions?.[0];
+      const dSession = (dData.game.sessions || []).find((s: any) => typeof s?.date === 'string' && s.date.startsWith(targetDate));
       const dDateMatches = dSession?.date && dSession.date.startsWith(targetDate);
       const dToken = dSession?.score?.[0]?.[2];
       const dWinner = dToken ? dSymMap[dToken] : null;
 
       // 2. Extraer Premia 2 (2do y 3er Premio)
-      const pSession = pData.game.sessions?.[0];
+      const pSession = (pData.game.sessions || []).find((s: any) => typeof s?.date === 'string' && s.date.startsWith(targetDate));
       const pDateMatches = pSession?.date && pSession.date.startsWith(targetDate);
       const pScores = pSession?.score?.[0] || [];
 
-      if (dDateMatches && pDateMatches && dWinner && pScores.length >= 2 && pScores[0] && pScores[1]) {
-        const p1 = String(dWinner).padStart(2, '0');
-        const p2 = String(pScores[0]).padStart(2, '0');
-        const p3 = String(pScores[1]).padStart(2, '0');
+      const p1 = formatStrictTwoDigits(dWinner);
+      const p2 = formatStrictTwoDigits(pScores[0]);
+      const p3 = formatStrictTwoDigits(pScores[1]);
+      if (dDateMatches && pDateMatches && p1 && p2 && p3) {
+        // p1, p2, p3 validados arriba
+
+
         const fullResult = `${p1}-${p2}-${p3}`;
         map[cfg.drawId] = fullResult;
         console.log(`[autoResultsService] ✅ Nicaragua ${cfg.drawId} confirmado para ${targetDate}: ${fullResult}`);
