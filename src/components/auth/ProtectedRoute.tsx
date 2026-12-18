@@ -2,8 +2,17 @@ import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useStore } from '../../store/useStore';
 import { useEffect, useState } from 'react';
 
+type AdminPermissionKey =
+  | 'allowManageLotteries'
+  | 'allowPaletAdmin'
+  | 'allowTemplates'
+  | 'allowForecasts'
+  | 'allowRisk';
+
 interface Props {
   allowedRoles?: string[];
+  requireSuperAdmin?: boolean;
+  requirePermission?: AdminPermissionKey;
 }
 
 // Hook que detecta cuando Zustand ya terminó de leer el localStorage
@@ -31,7 +40,7 @@ function useStoreHydrated() {
   return hydrated;
 }
 
-export default function ProtectedRoute({ allowedRoles }: Props) {
+export default function ProtectedRoute({ allowedRoles, requireSuperAdmin, requirePermission }: Props) {
   const store = useStore();
   const location = useLocation();
   const hydrated = useStoreHydrated();
@@ -77,6 +86,15 @@ export default function ProtectedRoute({ allowedRoles }: Props) {
        return <Navigate to="/vendor/pos" replace />;
     }
     // Si es admin y no está en su rol
+    return <Navigate to="/admin" replace />;
+  }
+
+  const isSuperAdmin = store.currentUser.role === 'Admin' && !store.currentUser.isSubAdmin;
+  if (requireSuperAdmin && !isSuperAdmin) {
+    return <Navigate to="/admin" replace />;
+  }
+
+  if (requirePermission && !isSuperAdmin && store.currentUser[requirePermission] !== true) {
     return <Navigate to="/admin" replace />;
   }
 

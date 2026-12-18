@@ -1,10 +1,12 @@
-import { getLocalISODate, getStartOfDayUTC, getEndOfDayUTC } from '../../utils/dateUtils';
+import { getLocalISODate, getPanamaLocalISODate, getPanamaNowParts, getStartOfPanamaDayUTC, getEndOfPanamaDayUTC } from '../../utils/dateUtils';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useDashboardData } from '../../hooks/useDashboardData';
-import { DollarSign, Tag, Percent, Trophy, ShieldAlert, Flame, RefreshCw, Activity, Layers, TrendingUp, TrendingDown, AlertTriangle, Search, Copy, Check, Filter } from 'lucide-react';
+import { DollarSign, Tag, Percent, Trophy, ShieldAlert, Flame, RefreshCw, Activity, Layers, TrendingUp, TrendingDown, AlertTriangle, Search, Copy, Check, Filter, ChevronDown, ChevronUp } from 'lucide-react';
 import { useStore } from '../../store/useStore';
 import { supabase } from '../../utils/supabase';
 import { isGranjitaLottery } from '../../utils/lotteryRules';
+import { fetchPaletDraws, type PaletWinnerRecord } from '../../services/paletService';
+import { buildRealDrawTabName, formatPaletClientDisplay, type PaletDrawConfig } from '../../utils/paletRules';
 
 /** Devuelve color de fondo, texto y borde según los VILES acumulados en el número respecto al máximo */
 function getHotNumberStyle(viles: number, maxViles: number): { bg: string; border: string; textColor: string; badge: string } {
@@ -16,10 +18,13 @@ function getHotNumberStyle(viles: number, maxViles: number): { bg: string; borde
 }
 
 export default function Dashboard() {
-  const [activeDate, setActiveDate] = useState(getLocalISODate());
+  const [activeDate, setActiveDate] = useState(getPanamaLocalISODate());
   const [granjitaFilter, setGranjitaFilter] = useState<'all' | 'no_granjita' | 'only_granjita'>('all');
   const { metrics, refetch } = useDashboardData(activeDate, granjitaFilter);
   const store = useStore();
+  const [paletDraws, setPaletDraws] = useState<PaletDrawConfig[]>([]);
+  const [paletDrawsLoaded, setPaletDrawsLoaded] = useState(false);
+  const [expandedWinningCombo, setExpandedWinningCombo] = useState<string | null>(null);
 
   // Ref estable para refetch: evita que el useEffect de Realtime
   // se re-ejecute (y re-registre canales) al cambiar la identidad de refetch.
@@ -109,6 +114,10 @@ export default function Dashboard() {
     if (isInitial) setLoadingHotNumbers(true);
     try {
       const isSubAdmin = store.currentUser?.isSubAdmin;
+      const isSuperAdmin = Boolean(store.currentUser && store.currentUser.role === 'Admin' && !store.currentUser.isSubAdmin);
+      const subAdminVendors = isSubAdmin
+        ? store.users.filter(u => u.parentAdminId === store.currentUser?.username && u.status === 'Activo')
+        : [];
       const subAdminVendorIds = isSubAdmin
         ? store.users
             .filter(u => u.parentAdminId === store.currentUser?.username)
@@ -116,12 +125,24 @@ export default function Dashboard() {
             .concat(store.currentUser?.username || '')
         : null;
 
-      const now = new Date();
-      const currentMinutes = now.getHours() * 60 + now.getMinutes();
-      const isToday = activeDate === getLocalISODate();
+      const allowGranjitaForUser = isSuperAdmin
+        ? true
+        : (store.currentUser?.allowGranjita !== false && (subAdminVendors.length === 0 || subAdminVendors.some(v => v.allowGranjita !== false)));
 
-      // 1. Obtener todas las loterías activas configuradas
-      let availableLotteries = store.lotteriesMaster.filter(l => l.isActive);
+      const panamaNow = getPanamaNowParts();
+      const currentMinutes = panamaNow.totalMinutes;
+      const isToday = activeDate === panamaNow.dateStr;
+      const dayNames = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+      const [yStr, mStr, dStr] = activeDate.split('-').map(Number);
+      const activeDayName = dayNames[new Date(yStr, mStr - 1, dStr).getDay()];
+
+      // 1. Obtener solo loterías activas, que jueguen ese día y habilitadas para este usuario
+      let availableLotteries = store.lotteriesMaster.filter(l => {
+        if (!l.isActive) return false;
+        if (!allowGranjitaForUser && isGranjitaLottery(l)) return false;
+        if (l.days && l.days.length > 0 && !l.days.includes(activeDayName as any)) return false;
+        return true;
+      });
       if (granjitaFilter === 'no_granjita') {
         availableLotteries = availableLotteries.filter(l => !isGranjitaLottery(l));
       } else if (granjitaFilter === 'only_granjita') {
@@ -146,8 +167,8 @@ export default function Dashboard() {
         return;
       }
 
-      const startOfDay = getStartOfDayUTC(activeDate);
-      const endOfDay = getEndOfDayUTC(activeDate);
+      const startOfDay = getStartOfPanamaDayUTC(activeDate);
+      const endOfDay = getEndOfPanamaDayUTC(activeDate);
       const targetIds = targetLotteries.map(l => l.id);
 
       const { data, error } = await supabase
@@ -268,18 +289,30 @@ export default function Dashboard() {
   const [lastRefreshTime, setLastRefreshTime] = useState<Date>(new Date());
   const [isRefreshing, setIsRefreshing] = useState(false);
 
+  const loadPaletDrawsConfig = useCallback(async () => {
+    try {
+      const draws = await fetchPaletDraws();
+      setPaletDraws(draws);
+      setPaletDrawsLoaded(true);
+    } catch {
+      setPaletDrawsLoaded(true);
+    }
+  }, []);
+
   const handleManualRefresh = useCallback(async () => {
     setIsRefreshing(true);
-    await Promise.all([fetchHotNumbers(true), refetch()]);
+    await Promise.all([fetchHotNumbers(true), refetch(), loadPaletDrawsConfig()]);
     setLastRefreshTime(new Date());
     setIsRefreshing(false);
-  }, [refetch]);
+  }, [refetch, loadPaletDrawsConfig]);
 
   useEffect(() => {
     prevDrawsRef.current = [];
     setUpcomingDrawsHot([]);
+    setExpandedWinningCombo(null);
     store.fetchUsers();
     store.fetchLotteries();
+    loadPaletDrawsConfig();
     fetchHotNumbers(true);
 
     // Polling de respaldo cada 30 segundos (sin parpadeo)
@@ -323,12 +356,66 @@ export default function Dashboard() {
   };
 
   const selectedDayName = getDayNameFromDateStr(activeDate);
-  const now = new Date();
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
-  const isSelectedToday = activeDate === getLocalISODate();
+  const panamaNow = getPanamaNowParts();
+  const currentMinutes = panamaNow.totalMinutes;
+  const isSelectedToday = activeDate === panamaNow.dateStr;
+
+  const currentUser = store.currentUser;
+  const isSubAdmin = Boolean(currentUser?.isSubAdmin);
+  const isSuperAdmin = Boolean(currentUser && currentUser.role === 'Admin' && !currentUser.isSubAdmin);
+  const subAdminVendors = isSubAdmin
+    ? store.users.filter(u => u.parentAdminId === currentUser?.username && u.status === 'Activo')
+    : [];
+
+  const hasActiveGranjitaLotteries = store.lotteriesMaster.some(l => l.isActive && isGranjitaLottery(l));
+  const hasActiveTraditionalLotteries = store.lotteriesMaster.some(l => l.isActive && !isGranjitaLottery(l));
+
+  const canGranjitaByUser = isSuperAdmin
+    ? true
+    : (currentUser?.allowGranjita !== false && (subAdminVendors.length === 0 || subAdminVendors.some(v => v.allowGranjita !== false)));
+  const hasGranjitaAccess =
+    (hasActiveGranjitaLotteries && canGranjitaByUser) ||
+    (metrics.granjita?.tickets || 0) > 0 ||
+    (metrics.granjita?.ventas || 0) > 0;
+
+  const canPaletByUser = isSuperAdmin
+    ? true
+    : (Boolean(currentUser?.allowPaletAdmin) || (currentUser?.allowPalet !== false && (subAdminVendors.length === 0 || subAdminVendors.some(v => v.allowPalet !== false))));
+  const enabledPaletDraws = paletDraws.filter(d => d.isEnabled);
+  const hasPaletAccess =
+    (canPaletByUser && (!paletDrawsLoaded || enabledPaletDraws.length > 0)) ||
+    (metrics.palets?.tickets || 0) > 0 ||
+    (metrics.palets?.premios || 0) > 0 ||
+    ((metrics.palets?.winners || []).length > 0);
+
+  const effectiveModes = isSuperAdmin
+    ? ['Ambos']
+    : (subAdminVendors.length > 0
+        ? subAdminVendors.map(v => v.saleModeAccess || 'Ambos')
+        : [currentUser?.saleModeAccess || 'Ambos']);
+  const has020Access =
+    isSuperAdmin ||
+    effectiveModes.some(m => m === 'Ambos' || m === '0.20') ||
+    (metrics.modality020?.tickets || 0) > 0 ||
+    (metrics.modality020?.ventas || 0) > 0 ||
+    (metrics.modality020?.premios || 0) > 0;
+  const has025Access =
+    isSuperAdmin ||
+    effectiveModes.some(m => m === 'Ambos' || m === '0.25') ||
+    (metrics.modality025?.tickets || 0) > 0 ||
+    (metrics.modality025?.ventas || 0) > 0 ||
+    (metrics.modality025?.premios || 0) > 0;
+
+  useEffect(() => {
+    if (!hasGranjitaAccess && granjitaFilter !== 'all') {
+      setGranjitaFilter('all');
+    }
+  }, [hasGranjitaAccess, granjitaFilter]);
 
   const dayLotteries = store.lotteriesMaster.filter(l => {
     if (!l.isActive) return false;
+    if (!hasGranjitaAccess && isGranjitaLottery(l)) return false;
+    if (!hasActiveTraditionalLotteries && !isGranjitaLottery(l)) return false;
     if (!l.days || l.days.length === 0) return true; // Si no hay días definidos, juega todos los días
     return l.days.includes(selectedDayName as any);
   });
@@ -340,7 +427,6 @@ export default function Dashboard() {
       }).length
     : 0;
 
-  const isSubAdmin = store.currentUser?.isSubAdmin;
   const activeVendorsCount = store.users.filter(u => {
     if (u.status !== 'Activo' || u.role !== 'Vendedor') return false;
     if (isSubAdmin) return u.parentAdminId === store.currentUser?.username;
@@ -382,77 +468,79 @@ export default function Dashboard() {
          </div>
       </div>
 
-      {/* Selector de Filtro de Juego: Con/Sin La Granjita */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#fff', padding: '0.85rem 1.25rem', borderRadius: '8px', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '0.75rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: '0.85rem', fontWeight: 800, color: '#334155', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-            <Filter size={15} color="#64748b" /> Vista de Lotería:
-          </span>
-          <div style={{ display: 'flex', backgroundColor: '#f1f5f9', padding: '3px', borderRadius: '8px', gap: '3px', flexWrap: 'wrap' }}>
-            <button
-              onClick={() => setGranjitaFilter('all')}
-              style={{
-                border: 'none',
-                padding: '0.4rem 0.85rem',
-                borderRadius: '6px',
-                fontSize: '0.8rem',
-                fontWeight: granjitaFilter === 'all' ? 800 : 500,
-                backgroundColor: granjitaFilter === 'all' ? '#1e293b' : 'transparent',
-                color: granjitaFilter === 'all' ? '#fff' : '#64748b',
-                cursor: 'pointer',
-                transition: 'all 0.15s'
-              }}
-            >
-              🌐 Todas (Con Granjita)
-            </button>
-            <button
-              onClick={() => setGranjitaFilter('no_granjita')}
-              style={{
-                border: 'none',
-                padding: '0.4rem 0.85rem',
-                borderRadius: '6px',
-                fontSize: '0.8rem',
-                fontWeight: granjitaFilter === 'no_granjita' ? 800 : 500,
-                backgroundColor: granjitaFilter === 'no_granjita' ? '#0284c7' : 'transparent',
-                color: granjitaFilter === 'no_granjita' ? '#fff' : '#64748b',
-                cursor: 'pointer',
-                transition: 'all 0.15s'
-              }}
-            >
-              🏛️ Sin Granjita (Solo Tradicional)
-            </button>
-            <button
-              onClick={() => setGranjitaFilter('only_granjita')}
-              style={{
-                border: 'none',
-                padding: '0.4rem 0.85rem',
-                borderRadius: '6px',
-                fontSize: '0.8rem',
-                fontWeight: granjitaFilter === 'only_granjita' ? 800 : 500,
-                backgroundColor: granjitaFilter === 'only_granjita' ? '#16a34a' : 'transparent',
-                color: granjitaFilter === 'only_granjita' ? '#fff' : '#64748b',
-                cursor: 'pointer',
-                transition: 'all 0.15s'
-              }}
-            >
-              🚜 Solo La Granjita
-            </button>
+      {/* Selector de Filtro de Juego: Con/Sin La Granjita (solo si el usuario tiene La Granjita habilitada) */}
+      {hasGranjitaAccess && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#fff', padding: '0.85rem 1.25rem', borderRadius: '8px', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '0.85rem', fontWeight: 800, color: '#334155', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+              <Filter size={15} color="#64748b" /> Vista de Lotería:
+            </span>
+            <div style={{ display: 'flex', backgroundColor: '#f1f5f9', padding: '3px', borderRadius: '8px', gap: '3px', flexWrap: 'wrap' }}>
+              <button
+                onClick={() => setGranjitaFilter('all')}
+                style={{
+                  border: 'none',
+                  padding: '0.4rem 0.85rem',
+                  borderRadius: '6px',
+                  fontSize: '0.8rem',
+                  fontWeight: granjitaFilter === 'all' ? 800 : 500,
+                  backgroundColor: granjitaFilter === 'all' ? '#1e293b' : 'transparent',
+                  color: granjitaFilter === 'all' ? '#fff' : '#64748b',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s'
+                }}
+              >
+                🌐 Todas (Con Granjita)
+              </button>
+              <button
+                onClick={() => setGranjitaFilter('no_granjita')}
+                style={{
+                  border: 'none',
+                  padding: '0.4rem 0.85rem',
+                  borderRadius: '6px',
+                  fontSize: '0.8rem',
+                  fontWeight: granjitaFilter === 'no_granjita' ? 800 : 500,
+                  backgroundColor: granjitaFilter === 'no_granjita' ? '#0284c7' : 'transparent',
+                  color: granjitaFilter === 'no_granjita' ? '#fff' : '#64748b',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s'
+                }}
+              >
+                🏛️ Sin Granjita (Solo Tradicional)
+              </button>
+              <button
+                onClick={() => setGranjitaFilter('only_granjita')}
+                style={{
+                  border: 'none',
+                  padding: '0.4rem 0.85rem',
+                  borderRadius: '6px',
+                  fontSize: '0.8rem',
+                  fontWeight: granjitaFilter === 'only_granjita' ? 800 : 500,
+                  backgroundColor: granjitaFilter === 'only_granjita' ? '#16a34a' : 'transparent',
+                  color: granjitaFilter === 'only_granjita' ? '#fff' : '#64748b',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s'
+                }}
+              >
+                🚜 Solo La Granjita
+              </button>
+            </div>
           </div>
-        </div>
 
-        {/* Resumen rápido de La Granjita vs Tradicional — solo visible al elegir la opción La Granjita */}
-        {granjitaFilter === 'only_granjita' && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.78rem', flexWrap: 'wrap' }}>
-            <span style={{ color: '#475569' }}>
-              Tradicional: <strong>${(metrics.traditional?.ventas || 0).toFixed(2)}</strong> ({metrics.traditional?.tickets || 0} tks)
-            </span>
-            <span style={{ color: '#cbd5e1' }}>|</span>
-            <span style={{ color: '#16a34a', fontWeight: 800 }}>
-              🚜 La Granjita: ${(metrics.granjita?.ventas || 0).toFixed(2)} ({metrics.granjita?.tickets || 0} tks)
-            </span>
-          </div>
-        )}
-      </div>
+          {/* Resumen rápido de La Granjita vs Tradicional — solo visible al elegir la opción La Granjita */}
+          {granjitaFilter === 'only_granjita' && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.78rem', flexWrap: 'wrap' }}>
+              <span style={{ color: '#475569' }}>
+                Tradicional: <strong>${(metrics.traditional?.ventas || 0).toFixed(2)}</strong> ({metrics.traditional?.tickets || 0} tks)
+              </span>
+              <span style={{ color: '#cbd5e1' }}>|</span>
+              <span style={{ color: '#16a34a', fontWeight: 800 }}>
+                🚜 La Granjita: ${(metrics.granjita?.ventas || 0).toFixed(2)} ({metrics.granjita?.tickets || 0} tks)
+              </span>
+            </div>
+          )}
+        </div>
+      )}
       <style>{`
         @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
         @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
@@ -464,20 +552,94 @@ export default function Dashboard() {
         <MetricCard title="GANANCIA NETA" value={`$${metrics.gananciaNeta.toFixed(2)}`} icon={<DollarSign size={18}/>} color={metrics.gananciaNeta >= 0 ? "#28a745" : "#dc3545"} />
         <MetricCard title="TICKETS VENDIDOS" value={metrics.ticketsVendidos.toString()} icon={<Tag size={18}/>} color="#6c757d" />
         <MetricCard title="COMISIONES" value={`$${metrics.comisiones.toFixed(2)}`} icon={<Percent size={18}/>} color="#ffc107" />
-        <MetricCard title="PREMIOS PAGADOS" value={`$${metrics.premiosPagados.toFixed(2)}`} icon={<Trophy size={18}/>} color="#dc3545" />
-        <MetricCard title="DINERO CUBIERTO" value={`$${metrics.dineroCubierto.toFixed(2)}`} icon={<ShieldAlert size={18}/>} color="#ea868f" />
-        <MetricCard title="REEMBOLSOS BANCA" value={`$${metrics.reembolsoRespaldo.toFixed(2)}`} icon={<ShieldAlert size={18}/>} color="#10b981" />
+        <MetricCard
+          title={(metrics.palets?.premiosPorPagar || 0) > 0 && granjitaFilter === 'all' ? "PREMIOS (PAG. + POR PAGAR)" : "PREMIOS PAGADOS"}
+          value={`$${metrics.premiosPagados.toFixed(2)}`}
+          subtitle={(metrics.palets?.premiosPorPagar || 0) > 0 && granjitaFilter === 'all' ? `Por pagar PALETS: $${metrics.palets.premiosPorPagar.toFixed(2)}` : undefined}
+          icon={<Trophy size={18}/>}
+          color="#dc3545"
+        />
+        {granjitaFilter === 'all' && hasPaletAccess && (() => {
+          const pal = metrics.palets || { ventas: 0, premios: 0, premiosPagados: 0, premiosPorPagar: 0, comisiones: 0, neto: 0, tickets: 0, units: 0, payoutRatio: 0, winners: [] };
+          const winnersCount = (pal.winners || []).length;
+          const hasWinners = winnersCount > 0 || pal.premios > 0;
+          const firstWinner = pal.winners?.[0];
+          const firstWinnerKey = firstWinner ? `${firstWinner.draw_id}::${(firstWinner.winning_numbers || '').trim() || firstWinner.winning_number || 'Palet'}` : null;
+          return (
+            <MetricCard
+              title={hasWinners ? `PALETS PREMIADOS (${winnersCount})` : 'PALETS DEL DÍA'}
+              value={hasWinners ? `-$${pal.premios.toFixed(2)}` : `$${pal.ventas.toFixed(2)}`}
+              subtitle={hasWinners
+                ? `Ventas: $${pal.ventas.toFixed(2)} · Por pagar: $${pal.premiosPorPagar.toFixed(2)} · Toca para ver`
+                : `${pal.tickets} tks (${pal.units} u.) · 0 premiados`}
+              subtitleColor={hasWinners ? '#b91c1c' : '#92400e'}
+              icon={<Trophy size={18} />}
+              color={hasWinners ? '#dc2626' : '#d97706'}
+              onClick={() => {
+                if (firstWinnerKey && !expandedWinningCombo) {
+                  setExpandedWinningCombo(firstWinnerKey);
+                }
+                document.getElementById('dashboard-palets-winners')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }}
+            />
+          );
+        })()}
+        {(isSuperAdmin || currentUser?.allowRisk === true) && (
+          <>
+            <MetricCard title="DINERO CUBIERTO" value={`$${metrics.dineroCubierto.toFixed(2)}`} icon={<ShieldAlert size={18}/>} color="#ea868f" />
+            <MetricCard title="REEMBOLSOS BANCA" value={`$${metrics.reembolsoRespaldo.toFixed(2)}`} icon={<ShieldAlert size={18}/>} color="#10b981" />
+          </>
+        )}
       </div>
 
-      {/* BLOQUE INDEPENDIENTE PALETS EN DASHBOARD GENERAL (solo en vista Todas) */}
-      {granjitaFilter === 'all' && (() => {
-        const pal = metrics.palets || { ventas: 0, premios: 0, comisiones: 0, neto: 0, tickets: 0, units: 0, payoutRatio: 0 };
-        const tradPlusGranVentas = (metrics.traditional?.ventas || 0) + (metrics.granjita?.ventas || 0);
-        const tradPlusGranPremios = (metrics.traditional?.premios || 0) + (metrics.granjita?.premios || 0);
-        const tradPlusGranComms = (metrics.traditional?.comisiones || 0) + (metrics.granjita?.comisiones || 0);
+      {/* BLOQUE INDEPENDIENTE PALETS EN DASHBOARD GENERAL (solo si el usuario tiene PALETS habilitado) */}
+      {granjitaFilter === 'all' && hasPaletAccess && (() => {
+        const pal = metrics.palets || { ventas: 0, premios: 0, premiosPagados: 0, premiosPorPagar: 0, comisiones: 0, neto: 0, tickets: 0, units: 0, payoutRatio: 0, winners: [] };
+        const tradPlusGranVentas = (metrics.traditional?.ventas || 0) + (hasGranjitaAccess ? (metrics.granjita?.ventas || 0) : 0);
+        const tradPlusGranPremios = (metrics.traditional?.premios || 0) + (hasGranjitaAccess ? (metrics.granjita?.premios || 0) : 0);
+        const tradPlusGranComms = (metrics.traditional?.comisiones || 0) + (hasGranjitaAccess ? (metrics.granjita?.comisiones || 0) : 0);
+        const tradSectionLabel = hasGranjitaAccess ? 'Tradicional ($0.20/$0.25/Granjita)' : 'Tradicional ($0.20/$0.25)';
+
+        // Agrupar PALETS ganadores por sorteo + combinación ganadora
+        const winnerGroupsMap = new Map<string, {
+          key: string;
+          drawId: string;
+          drawLabel: string;
+          winningCombo: string;
+          officialResult: string;
+          totalWon: number;
+          totalPaid: number;
+          totalRemaining: number;
+          items: PaletWinnerRecord[];
+        }>();
+
+        (pal.winners || []).forEach((w) => {
+          const comboDisplay = (w.winning_numbers || '').trim() || w.winning_number || 'Palet';
+          const key = `${w.draw_id}::${comboDisplay}`;
+          const lotCfg = store.lotteriesMaster.find((l) => l.id === w.draw_id);
+          const drawLabel = lotCfg ? buildRealDrawTabName(lotCfg) : (w.draw_name || w.draw_id);
+          const existing = winnerGroupsMap.get(key) || {
+            key,
+            drawId: w.draw_id,
+            drawLabel,
+            winningCombo: comboDisplay,
+            officialResult: w.winning_number,
+            totalWon: 0,
+            totalPaid: 0,
+            totalRemaining: 0,
+            items: [],
+          };
+          existing.totalWon += Number(w.gross_prize) || 0;
+          existing.totalPaid += Number(w.already_paid) || 0;
+          existing.totalRemaining += Number(w.remaining_prize) || 0;
+          existing.items.push(w);
+          winnerGroupsMap.set(key, existing);
+        });
+
+        const winnerGroups = Array.from(winnerGroupsMap.values()).sort((a, b) => b.totalWon - a.totalWon);
 
         return (
-          <div style={{ backgroundColor: '#fff', borderRadius: '12px', padding: '1.15rem 1.5rem', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', marginBottom: '1.5rem', border: '1px solid #fde68a' }}>
+          <div id="dashboard-palets-winners" style={{ backgroundColor: '#fff', borderRadius: '12px', padding: '1.15rem 1.5rem', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', marginBottom: '1.5rem', border: '1px solid #fde68a' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.85rem', borderBottom: '1px solid #fef3c7', paddingBottom: '0.65rem', flexWrap: 'wrap', gap: '0.5rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
                 <span style={{ fontSize: '1.25rem' }}>🎯</span>
@@ -486,18 +648,25 @@ export default function Dashboard() {
                     Desglose PALETS ($1.00 / comb.) vs Modalidades Tradicionales
                   </h4>
                   <span style={{ fontSize: '0.75rem', color: '#78350f' }}>
-                    Los indicadores superiores incluyen el Total General (Tradicional + PALETS sin duplicar)
+                    Los indicadores superiores incluyen el Total General (restando premios pagados y por pagar)
                   </span>
                 </div>
               </div>
-              <span style={{ fontSize: '0.75rem', fontWeight: 800, backgroundColor: '#fef3c7', color: '#92400e', padding: '0.2rem 0.65rem', borderRadius: '999px' }}>
-                {pal.tickets} tickets PALETS · {pal.units} u.
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                {winnerGroups.length > 0 && (
+                  <span style={{ fontSize: '0.75rem', fontWeight: 900, backgroundColor: '#fee2e2', color: '#b91c1c', padding: '0.2rem 0.65rem', borderRadius: '999px', border: '1px solid #fca5a5' }}>
+                    🏆 {pal.winners.length} ganador{pal.winners.length > 1 ? 'es' : ''} (-${pal.premios.toFixed(2)})
+                  </span>
+                )}
+                <span style={{ fontSize: '0.75rem', fontWeight: 800, backgroundColor: '#fef3c7', color: '#92400e', padding: '0.2rem 0.65rem', borderRadius: '999px' }}>
+                  {pal.tickets} tickets PALETS · {pal.units} u.
+                </span>
+              </div>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.9rem' }}>
               <div style={{ backgroundColor: '#f8fafc', borderRadius: '10px', padding: '0.9rem', border: '1px solid #e2e8f0' }}>
-                <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', marginBottom: '0.45rem' }}>Tradicional ($0.20/$0.25/Granjita)</div>
+                <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', marginBottom: '0.45rem' }}>{tradSectionLabel}</div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem' }}><span>Ventas:</span><strong>${tradPlusGranVentas.toFixed(2)}</strong></div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#d97706' }}><span>Comisiones:</span><strong>-${tradPlusGranComms.toFixed(2)}</strong></div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#dc2626' }}><span>Premios:</span><strong>-${tradPlusGranPremios.toFixed(2)}</strong></div>
@@ -508,6 +677,14 @@ export default function Dashboard() {
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem' }}><span>Ventas PALETS:</span><strong style={{ color: '#0f766e' }}>${pal.ventas.toFixed(2)}</strong></div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#d97706' }}><span>Comisiones PALETS:</span><strong>-${pal.comisiones.toFixed(2)}</strong></div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#dc2626' }}><span>Premios PALETS:</span><strong>-${pal.premios.toFixed(2)}</strong></div>
+                {(pal.premiosPorPagar > 0 || pal.premiosPagados > 0) && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: '#78350f', marginTop: '0.15rem' }}>
+                    <span>Pagados: -${pal.premiosPagados.toFixed(2)}</span>
+                    <span style={{ color: pal.premiosPorPagar > 0 ? '#b91c1c' : '#15803d', fontWeight: 800 }}>
+                      Por pagar: -${pal.premiosPorPagar.toFixed(2)}
+                    </span>
+                  </div>
+                )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.86rem', borderTop: '1px dashed #f59e0b', marginTop: '0.35rem', paddingTop: '0.35rem', fontWeight: 900, color: pal.neto >= 0 ? '#15803d' : '#dc2626' }}>
                   <span>Neto PALETS:</span><span>${pal.neto.toFixed(2)}</span>
                 </div>
@@ -521,6 +698,136 @@ export default function Dashboard() {
                   <span>Ganancia Neta:</span><span>${metrics.gananciaNeta.toFixed(2)}</span>
                 </div>
               </div>
+            </div>
+
+            {/* PALETS GANADORES DEL DÍA — DESPLEGABLE AL TOCAR LA COMBINACIÓN GANADORA */}
+            <div style={{ marginTop: '0.95rem', paddingTop: '0.85rem', borderTop: '1px dashed #fcd34d' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.55rem', flexWrap: 'wrap', gap: '0.4rem' }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: 800, color: winnerGroups.length > 0 ? '#991b1b' : '#78350f', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <Trophy size={15} color={winnerGroups.length > 0 ? '#dc2626' : '#d97706'} />
+                  PALETS Ganadores del Día
+                </span>
+                {winnerGroups.length > 0 && (
+                  <span style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 600 }}>
+                    Toca la combinación ganadora para ver quién ganó y en qué sorteo
+                  </span>
+                )}
+              </div>
+
+              {winnerGroups.length === 0 ? (
+                <div style={{ fontSize: '0.78rem', color: '#78350f', backgroundColor: '#fffbeb', padding: '0.55rem 0.85rem', borderRadius: '8px', border: '1px solid #fef3c7' }}>
+                  Sin combinaciones PALETS ganadoras registradas en esta fecha.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                  {winnerGroups.map((group) => {
+                    const isExpanded = expandedWinningCombo === group.key;
+                    const isPending = group.totalRemaining > 0.001;
+                    return (
+                      <div key={group.key} style={{ borderRadius: '10px', border: `1px solid ${isPending ? '#fca5a5' : '#86efac'}`, backgroundColor: isPending ? '#fef2f2' : '#f0fdf4', overflow: 'hidden' }}>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedWinningCombo(isExpanded ? null : group.key)}
+                          style={{
+                            width: '100%',
+                            border: 'none',
+                            background: 'transparent',
+                            padding: '0.7rem 0.9rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '0.75rem',
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                            <span style={{ fontFamily: 'monospace', fontSize: '1.05rem', fontWeight: 900, backgroundColor: isPending ? '#dc2626' : '#16a34a', color: '#fff', padding: '0.2rem 0.65rem', borderRadius: '8px', letterSpacing: '0.5px' }}>
+                              {group.winningCombo}
+                            </span>
+                            <div>
+                              <div style={{ fontSize: '0.86rem', fontWeight: 800, color: '#0f172a' }}>
+                                {group.drawLabel}
+                              </div>
+                              <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 600 }}>
+                                Resultado: {group.officialResult} · {group.items.length} ganador{group.items.length > 1 ? 'es' : ''}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                            <div style={{ textAlign: 'right' }}>
+                              <div style={{ fontSize: '0.98rem', fontWeight: 900, color: '#b91c1c' }}>
+                                -${group.totalWon.toFixed(2)}
+                              </div>
+                              <div style={{ fontSize: '0.68rem', fontWeight: 800, color: isPending ? '#b91c1c' : '#15803d' }}>
+                                {isPending ? `Por pagar: $${group.totalRemaining.toFixed(2)}` : 'Pagado'}
+                              </div>
+                            </div>
+                            {isExpanded ? <ChevronUp size={18} color="#475569" /> : <ChevronDown size={18} color="#475569" />}
+                          </div>
+                        </button>
+
+                        {isExpanded && (
+                          <div style={{ backgroundColor: '#fff', borderTop: `1px solid ${isPending ? '#fecaca' : '#bbf7d0'}`, padding: '0.7rem 0.9rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                            {group.items.map((w) => {
+                              const personName = formatPaletClientDisplay(w.client_name, w.client_identifier, w.ticket_id, w.ticket_number);
+                              const itemPending = Number(w.remaining_prize) > 0.001;
+                              return (
+                                <div
+                                  key={w.ticket_id}
+                                  style={{
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    gap: '0.75rem',
+                                    padding: '0.55rem 0.7rem',
+                                    borderRadius: '8px',
+                                    backgroundColor: '#f8fafc',
+                                    border: '1px solid #e2e8f0',
+                                    flexWrap: 'wrap',
+                                  }}
+                                >
+                                  <div>
+                                    <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#0f172a' }}>
+                                      👤 {personName}
+                                    </div>
+                                    <div style={{ fontSize: '0.74rem', color: '#475569', fontWeight: 600 }}>
+                                      Sorteo: <strong>{group.drawLabel}</strong> · {w.description}
+                                    </div>
+                                    <div style={{ fontSize: '0.7rem', color: '#64748b' }}>
+                                      Ticket #{w.ticket_number || w.ticket_id.split('-')[0].toUpperCase()} · Cajero: @{w.vendor_id}
+                                    </div>
+                                  </div>
+                                  <div style={{ textAlign: 'right' }}>
+                                    <div style={{ fontSize: '0.98rem', fontWeight: 900, color: '#dc2626' }}>
+                                      Ganó ${Number(w.gross_prize).toFixed(2)}
+                                    </div>
+                                    <span style={{
+                                      display: 'inline-block',
+                                      marginTop: '0.15rem',
+                                      fontSize: '0.68rem',
+                                      fontWeight: 800,
+                                      padding: '0.12rem 0.45rem',
+                                      borderRadius: '999px',
+                                      backgroundColor: itemPending ? '#fef2f2' : '#dcfce7',
+                                      color: itemPending ? '#b91c1c' : '#15803d',
+                                      border: `1px solid ${itemPending ? '#fca5a5' : '#86efac'}`,
+                                    }}>
+                                      {itemPending ? `Por pagar: $${Number(w.remaining_prize).toFixed(2)}` : 'Pagado'}
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         );
@@ -660,11 +967,12 @@ export default function Dashboard() {
         );
       })()}
 
-      {/* COMPARATIVA DIARIA POR MODALIDAD ($0.20 vs $0.25) */}
-      {(() => {
+      {/* COMPARATIVA DIARIA POR MODALIDAD ($0.20 vs $0.25) - solo muestra modalidades habilitadas para este usuario */}
+      {(has020Access || has025Access) && (() => {
         const m020 = metrics.modality020 || { ventas: 0, premios: 0, comisiones: 0, neto: 0, tickets: 0, payoutRatio: 0 };
         const m025 = metrics.modality025 || { ventas: 0, premios: 0, comisiones: 0, neto: 0, tickets: 0, payoutRatio: 0 };
-        const totalSales = m020.ventas + m025.ventas;
+        const showBothModalities = has020Access && has025Access;
+        const totalSales = (has020Access ? m020.ventas : 0) + (has025Access ? m025.ventas : 0);
         const pct020 = totalSales > 0 ? (m020.ventas / totalSales) * 100 : 50;
         const pct025 = totalSales > 0 ? (m025.ventas / totalSales) * 100 : 50;
 
@@ -678,37 +986,44 @@ export default function Dashboard() {
                     Rendimiento por Modalidad de Banca (Diario)
                   </h4>
                   <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
-                    Comparativa de ventas, premios y rentabilidad entre bancas $0.20 y $0.25
+                    {showBothModalities
+                      ? 'Comparativa de ventas, premios y rentabilidad entre bancas $0.20 y $0.25'
+                      : `Resumen de modalidad habilitada (${has020Access ? '$0.20' : '$0.25'})`}
                   </span>
                 </div>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.75rem', fontWeight: 700 }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#0284c7' }}>
-                  <span style={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: '#0284c7', display: 'inline-block' }} />
-                  Banca $0.20 ({pct020.toFixed(0)}%)
-                </span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#7c3aed' }}>
-                  <span style={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: '#7c3aed', display: 'inline-block' }} />
-                  Banca $0.25 ({pct025.toFixed(0)}%)
-                </span>
-              </div>
+              {showBothModalities && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.75rem', fontWeight: 700 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#0284c7' }}>
+                    <span style={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: '#0284c7', display: 'inline-block' }} />
+                    Banca $0.20 ({pct020.toFixed(0)}%)
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#7c3aed' }}>
+                    <span style={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: '#7c3aed', display: 'inline-block' }} />
+                    Banca $0.25 ({pct025.toFixed(0)}%)
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Barra de Distribución de Ventas */}
-            <div style={{ marginBottom: '1.25rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: '#64748b', marginBottom: '4px', fontWeight: 600 }}>
-                <span>Participación de Venta: $0.20 ({pct020.toFixed(1)}%)</span>
-                <span>$0.25 ({pct025.toFixed(1)}%)</span>
+            {showBothModalities && (
+              <div style={{ marginBottom: '1.25rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: '#64748b', marginBottom: '4px', fontWeight: 600 }}>
+                  <span>Participación de Venta: $0.20 ({pct020.toFixed(1)}%)</span>
+                  <span>$0.25 ({pct025.toFixed(1)}%)</span>
+                </div>
+                <div style={{ width: '100%', height: '10px', backgroundColor: '#f1f5f9', borderRadius: '999px', overflow: 'hidden', display: 'flex' }}>
+                  <div style={{ width: `${pct020}%`, backgroundColor: '#0284c7', transition: 'width 0.4s ease' }} title={`$0.20: $${m020.ventas.toFixed(2)}`} />
+                  <div style={{ width: `${pct025}%`, backgroundColor: '#7c3aed', transition: 'width 0.4s ease' }} title={`$0.25: $${m025.ventas.toFixed(2)}`} />
+                </div>
               </div>
-              <div style={{ width: '100%', height: '10px', backgroundColor: '#f1f5f9', borderRadius: '999px', overflow: 'hidden', display: 'flex' }}>
-                <div style={{ width: `${pct020}%`, backgroundColor: '#0284c7', transition: 'width 0.4s ease' }} title={`$0.20: $${m020.ventas.toFixed(2)}`} />
-                <div style={{ width: `${pct025}%`, backgroundColor: '#7c3aed', transition: 'width 0.4s ease' }} title={`$0.25: $${m025.ventas.toFixed(2)}`} />
-              </div>
-            </div>
+            )}
 
             {/* Tarjetas Comparativas de Cada Modalidad */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem' }}>
               {/* Tarjeta Modalidad $0.20 */}
+              {has020Access && (
               <div style={{ border: '1px solid #bae6fd', backgroundColor: '#f0f9ff', borderRadius: '10px', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -751,8 +1066,10 @@ export default function Dashboard() {
                   </span>
                 </div>
               </div>
+              )}
 
               {/* Tarjeta Modalidad $0.25 */}
+              {has025Access && (
               <div style={{ border: '1px solid #ddd6fe', backgroundColor: '#fbf7ff', borderRadius: '10px', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -795,6 +1112,7 @@ export default function Dashboard() {
                   </span>
                 </div>
               </div>
+              )}
             </div>
 
             {/* Mini Desglose 7 Días Modalidades si hay datos */}
@@ -908,6 +1226,7 @@ export default function Dashboard() {
                </button>
 
                {/* Selector de Modalidad */}
+               {has020Access && has025Access && (
                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', backgroundColor: '#f1f5f9', padding: '3px', borderRadius: '8px' }}>
                   <button
                      type="button"
@@ -961,6 +1280,7 @@ export default function Dashboard() {
                      Solo $0.25
                   </button>
                </div>
+               )}
             </div>
          </div>
 
@@ -1233,7 +1553,7 @@ export default function Dashboard() {
                  </span>
               </div>
               
-              {store.partnerModeActive && (
+              {isSuperAdmin && store.partnerModeActive && (
                 <div style={{ marginTop: '1rem', backgroundColor: '#f8fafc', padding: '1rem', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
                       <span style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 'bold' }}>RESPALDO (CAPITAL)</span>
@@ -1373,14 +1693,28 @@ export default function Dashboard() {
 
 // ------ Helper Components para el archivo actual ------
 
-function MetricCard({ title, value, icon, color }: { title: string, value: string, icon: React.ReactNode, color: string }) {
+function MetricCard({ title, value, subtitle, subtitleColor, icon, color, onClick }: { title: string, value: string, subtitle?: string, subtitleColor?: string, icon: React.ReactNode, color: string, onClick?: () => void }) {
   return (
-    <div style={{ backgroundColor: '#fff', borderRadius: '8px', padding: '1.5rem', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', borderLeft: `4px solid ${color}` }}>
+    <div
+      onClick={onClick}
+      style={{
+        backgroundColor: '#fff',
+        borderRadius: '8px',
+        padding: '1.5rem',
+        boxShadow: '0 2px 4px rgba(0,0,0,0.02)',
+        borderLeft: `4px solid ${color}`,
+        cursor: onClick ? 'pointer' : 'default',
+        transition: 'transform 0.15s ease',
+      }}
+    >
        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.5rem', color }}>
           {icon}
           <div style={{ fontSize: '0.7rem', fontWeight: 'bold', letterSpacing: '0.5px' }}>{title}</div>
        </div>
        <div style={{ fontSize: '1.5rem', fontWeight: 800, color: '#17233D' }}>{value}</div>
+       {subtitle && (
+         <div style={{ fontSize: '0.72rem', fontWeight: 700, color: subtitleColor || '#b91c1c', marginTop: '0.25rem' }}>{subtitle}</div>
+       )}
     </div>
   );
 }

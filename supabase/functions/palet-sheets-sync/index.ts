@@ -674,7 +674,7 @@ async function ensureDailyViewTabs(
   forceRefresh = false
 ) {
   const DAILY_TAB_TITLE = 'VISTA DIARIA';
-  const expectedMarker = `${targetMonthKey}:v2`;
+  const expectedMarker = `${targetMonthKey}:v3`;
   const monthSuffix = formatMonthTabSuffix(targetMonthKey);
   const qResumen = `'RESUMEN ${monthSuffix}'`;
   const qVentas = `'VENTAS ${monthSuffix}'`;
@@ -852,11 +852,13 @@ async function ensureDailyViewTabs(
     buildNumberFormatRequest(dailyTab.sheetId, 4, 5, 2, 5, 'CURRENCY', '"$"#,##0.00'),
     buildNumberFormatRequest(dailyTab.sheetId, 4, 5, 5, 8, 'NUMBER', '#,##0'),
     buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 0, 1, 'DATE', 'yyyy-mm-dd'),
+    buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 2, 3, 'TEXT', '@'),
     buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 3, 4, 'NUMBER', '#,##0'),
     buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 4, 7, 'CURRENCY', '"$"#,##0.00'),
     buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 7, 8, 'NUMBER', '#,##0'),
     buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 12, 13, 'DATE', 'yyyy-mm-dd'),
     buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 13, 14, 'TIME', 'hh:mm:ss'),
+    buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 16, 17, 'TEXT', '@'),
     buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 17, 19, 'NUMBER', '#,##0'),
     buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 19, 21, 'CURRENCY', '"$"#,##0.00'),
     buildNumberFormatRequest(dailyTab.sheetId, 7, maxRows, 23, 24, 'CURRENCY', '"$"#,##0.00'),
@@ -1128,6 +1130,7 @@ async function syncMonthlyTabs(
           validComboMap.set(dayDrawComboKey, agg);
         }
 
+        const sheetSafeCombo = `'${String(combo).replace(/^'+/, '')}`;
         rows.push({
           dayDrawComboKey,
           isTwoOrMore: false,
@@ -1139,7 +1142,7 @@ async function syncMonthlyTabs(
             timeStr,
             drawLabel,
             clientName,
-            combo,
+            sheetSafeCombo,
             isCancelled ? 0 : accum,
             qty,
             unitPrice,
@@ -1233,10 +1236,11 @@ async function syncMonthlyTabs(
       const flags: string[] = [];
       if (e.qty >= 2 || e.times >= 2) flags.push(`${Math.max(e.qty, e.times)} VENTAS`);
       if (e.prize > 0) flags.push('PREMIADO');
+      const sheetSafeCombo = `'${String(e.combo).replace(/^'+/, '')}`;
       return [
         e.date,
         e.drawLabel,
-        e.combo,
+        sheetSafeCombo,
         e.qty,
         e.usd,
         e.prize,
@@ -1355,7 +1359,9 @@ async function syncMonthlyTabs(
           },
           fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat',
         },
-      }
+      },
+      buildNumberFormatRequest(ventasTab.sheetId, 1, Math.max(ventasTab.rowCount, rows.length + 5), 5, 6, 'TEXT', '@'),
+      buildNumberFormatRequest(resumenTab.sheetId, 1, Math.max(resumenTab.rowCount, summaryEntries.length + 10), 2, 3, 'TEXT', '@')
     );
 
     rows.forEach((r, idx) => {

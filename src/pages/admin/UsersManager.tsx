@@ -42,6 +42,9 @@ export default function UsersManager() {
     allowGranjita: true,
     allowManageLotteries: false,
     allowPaletAdmin: false,
+    allowTemplates: false,
+    allowForecasts: false,
+    allowRisk: false,
     parentAdminId: 'none'
   });
 
@@ -59,6 +62,9 @@ export default function UsersManager() {
       allowGranjita: true,
       allowManageLotteries: false,
       allowPaletAdmin: false,
+      allowTemplates: false,
+      allowForecasts: false,
+      allowRisk: false,
       parentAdminId: isSuperAdmin ? 'none' : currentUsername
     });
     setIsModalOpen(true);
@@ -80,6 +86,9 @@ export default function UsersManager() {
        allowGranjita: user.allowGranjita !== false,
        allowManageLotteries: user.allowManageLotteries === true,
        allowPaletAdmin: user.allowPaletAdmin === true,
+       allowTemplates: user.allowTemplates === true,
+       allowForecasts: user.allowForecasts === true,
+       allowRisk: user.allowRisk === true,
        parentAdminId: user.parentAdminId || 'none'
     });
     setIsModalOpen(true);
@@ -109,7 +118,10 @@ export default function UsersManager() {
          isSubAdminToSave,
          parentToSave,
          formData.allowManageLotteries,
-         isSubAdminToSave ? formData.allowPaletAdmin : false
+         isSubAdminToSave ? formData.allowPaletAdmin : false,
+         isSubAdminToSave ? formData.allowTemplates : false,
+         isSubAdminToSave ? formData.allowForecasts : false,
+         isSubAdminToSave ? formData.allowRisk : false
        );
        if (!success) alert("Error al guardar el usuario en Supabase.");
     } else {
@@ -120,6 +132,9 @@ export default function UsersManager() {
          parentAdminId: parentToSave,
          allowManageLotteries: isSubAdminToSave ? formData.allowManageLotteries : false,
          allowPaletAdmin: isSubAdminToSave ? formData.allowPaletAdmin : false,
+         allowTemplates: isSubAdminToSave ? formData.allowTemplates : false,
+         allowForecasts: isSubAdminToSave ? formData.allowForecasts : false,
+         allowRisk: isSubAdminToSave ? formData.allowRisk : false,
          commission: parseInt(formData.commission, 10) || 0,
          status: formData.status,
          username: formData.username.trim(),
@@ -397,13 +412,40 @@ export default function UsersManager() {
                            <div style={{ position: 'absolute', top: '2px', width: '20px', height: '20px', borderRadius: '50%', backgroundColor: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,0.25)', transition: 'left 0.2s', left: formData.allowManageLotteries ? '24px' : '2px' }} />
                          </div>
                        </div>
-                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.5rem 0' }}>
+                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.5rem 0', borderBottom: '1px dashed #e2e8f0' }}>
                          <div>
                            <div style={{ fontWeight: 'bold', fontSize: '0.85rem', color: '#b45309' }}>🎯 Administrar Módulo PALETS</div>
                            <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Autorización expresa para configuración global PALETS</div>
                          </div>
                          <div onClick={() => setFormData({...formData, allowPaletAdmin: !formData.allowPaletAdmin})} style={{ width: '46px', height: '24px', borderRadius: '12px', position: 'relative', flexShrink: 0, cursor: 'pointer', backgroundColor: formData.allowPaletAdmin ? '#f59e0b' : '#cbd5e1', transition: 'background-color 0.2s' }}>
                            <div style={{ position: 'absolute', top: '2px', width: '20px', height: '20px', borderRadius: '50%', backgroundColor: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,0.25)', transition: 'left 0.2s', left: formData.allowPaletAdmin ? '24px' : '2px' }} />
+                         </div>
+                       </div>
+                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.5rem 0', borderBottom: '1px dashed #e2e8f0' }}>
+                         <div>
+                           <div style={{ fontWeight: 'bold', fontSize: '0.85rem', color: '#7c3aed' }}>🎬 Plantillas y Reels</div>
+                           <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Permite ver y generar plantillas y reels</div>
+                         </div>
+                         <div onClick={() => setFormData({...formData, allowTemplates: !formData.allowTemplates})} style={{ width: '46px', height: '24px', borderRadius: '12px', position: 'relative', flexShrink: 0, cursor: 'pointer', backgroundColor: formData.allowTemplates ? '#7c3aed' : '#cbd5e1', transition: 'background-color 0.2s' }}>
+                           <div style={{ position: 'absolute', top: '2px', width: '20px', height: '20px', borderRadius: '50%', backgroundColor: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,0.25)', transition: 'left 0.2s', left: formData.allowTemplates ? '24px' : '2px' }} />
+                         </div>
+                       </div>
+                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.5rem 0', borderBottom: '1px dashed #e2e8f0' }}>
+                         <div>
+                           <div style={{ fontWeight: 'bold', fontSize: '0.85rem', color: '#0f766e' }}>✨ Pronósticos</div>
+                           <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Permite ver el módulo de pronósticos</div>
+                         </div>
+                         <div onClick={() => setFormData({...formData, allowForecasts: !formData.allowForecasts})} style={{ width: '46px', height: '24px', borderRadius: '12px', position: 'relative', flexShrink: 0, cursor: 'pointer', backgroundColor: formData.allowForecasts ? '#0d9488' : '#cbd5e1', transition: 'background-color 0.2s' }}>
+                           <div style={{ position: 'absolute', top: '2px', width: '20px', height: '20px', borderRadius: '50%', backgroundColor: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,0.25)', transition: 'left 0.2s', left: formData.allowForecasts ? '24px' : '2px' }} />
+                         </div>
+                       </div>
+                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.5rem 0' }}>
+                         <div>
+                           <div style={{ fontWeight: 'bold', fontSize: '0.85rem', color: '#be123c' }}>🛡️ Bancas (Respaldo / Riesgo)</div>
+                           <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Permite configurar límites y respaldos globales</div>
+                         </div>
+                         <div onClick={() => setFormData({...formData, allowRisk: !formData.allowRisk})} style={{ width: '46px', height: '24px', borderRadius: '12px', position: 'relative', flexShrink: 0, cursor: 'pointer', backgroundColor: formData.allowRisk ? '#e11d48' : '#cbd5e1', transition: 'background-color 0.2s' }}>
+                           <div style={{ position: 'absolute', top: '2px', width: '20px', height: '20px', borderRadius: '50%', backgroundColor: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,0.25)', transition: 'left 0.2s', left: formData.allowRisk ? '24px' : '2px' }} />
                          </div>
                        </div>
                      </>

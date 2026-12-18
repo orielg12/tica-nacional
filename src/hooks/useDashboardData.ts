@@ -3,8 +3,8 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { supabase } from '../utils/supabase';
 import { useStore } from '../store/useStore';
 import { isGranjitaLottery } from '../utils/lotteryRules';
-import { fetchPaletPayoutsScoped, fetchPaletSettings, fetchPaletTickets } from '../services/paletService';
-import { DEFAULT_PALET_SETTINGS, type PaletTicketRecord } from '../utils/paletRules';
+import { fetchPaletPayoutsScoped, fetchPaletSettings, fetchPaletTickets, fetchPendingPaletWinners, type PaletWinnerRecord } from '../services/paletService';
+import { DEFAULT_PALET_SETTINGS, evaluatePaletPrize, formatPaletClientDisplay, type PaletTicketRecord } from '../utils/paletRules';
 
 export interface WeeklySales {
   day: string;
@@ -42,11 +42,14 @@ export interface WeeklyModality {
 export interface PaletDashboardStats {
   ventas: number;
   premios: number;
+  premiosPagados: number;
+  premiosPorPagar: number;
   comisiones: number;
   neto: number;
   tickets: number;
   units: number;
   payoutRatio: number;
+  winners: PaletWinnerRecord[];
 }
 
 interface DashboardMetrics {
@@ -88,11 +91,14 @@ const emptyGranjitaMetrics: GranjitaMetrics = {
 const emptyPaletStats: PaletDashboardStats = {
   ventas: 0,
   premios: 0,
+  premiosPagados: 0,
+  premiosPorPagar: 0,
   comisiones: 0,
   neto: 0,
   tickets: 0,
   units: 0,
-  payoutRatio: 0
+  payoutRatio: 0,
+  winners: []
 };
 
 export function useDashboardData(
@@ -482,10 +488,11 @@ export function useDashboardData(
       const panamaDayStr = selectedDateStr || getPanamaLocalISODate();
       let paletStats: PaletDashboardStats = { ...emptyPaletStats };
       if (currentUser && currentUser.username && currentUser.password) {
-        const [paletRows, pCfg, paletPayRows] = await Promise.all([
+        const [paletRows, pCfg, paletPayRows, rpcWinners] = await Promise.all([
           fetchPaletTickets({ startDate: panamaDayStr, endDate: panamaDayStr }).catch(() => [] as PaletTicketRecord[]),
           fetchPaletSettings().catch(() => DEFAULT_PALET_SETTINGS),
           fetchPaletPayoutsScoped({ startDate: panamaDayStr, endDate: panamaDayStr, dateMode: 'paid_date' }).catch(() => []),
+          fetchPendingPaletWinners(panamaDayStr, true).catch(() => null as PaletWinnerRecord[] | null),
         ]);
 
         let pSales = 0;
@@ -502,17 +509,99 @@ export function useDashboardData(
           pSales += units * 1.00;
         });
 
+        let paletWinners: PaletWinnerRecord[] = Array.isArray(rpcWinners) ? rpcWinners : [];
+        // Fallback para sub-admins sin allowPaletAdmin: evaluar localmente sus propios tickets contra results del día
+        if (rpcWinners === null && paletRows.length > 0) {
+          const { data: dayResults } = await supabase
+            .from('results')
+            .select('draw_id, winning_number')
+            .eq('date', panamaDayStr);
+          const winMap = new Map<string, string>();
+          (dayResults || []).forEach((r: { draw_id: string; winning_number: string }) => {
+            if (r.draw_id && r.winning_number) winMap.set(r.draw_id, String(r.winning_number));
+          });
+          const payByTicket = new Map<string, { amount: number; paid_by?: string | null; created_at?: string | null }>();
+          paletPayRows.forEach((po) => {
+            payByTicket.set(po.ticket_id, {
+              amount: (payByTicket.get(po.ticket_id)?.amount || 0) + (Number(po.amount) || 0),
+              paid_by: po.paid_by,
+              created_at: po.created_at,
+            });
+          });
+
+          const computed: PaletWinnerRecord[] = [];
+          paletRows.forEach((pt) => {
+            if (pt.status === 'cancelled' || pt.is_simulation) return;
+            const winRaw = winMap.get(pt.draw_id);
+            if (!winRaw) return;
+            const parts = winRaw.split('-').map((s) => s.trim());
+            const winObj = { first: parts[0], second: parts[1], third: parts[2] };
+
+            let grossPrize = 0;
+            const winCombos: string[] = [];
+            const descParts: string[] = [];
+            (pt.palet_plays || []).forEach((pl) => {
+              const qty = Math.max(1, Math.floor(Number(pl.quantity) || Number(pl.amount) || 1));
+              const evalRes = evaluatePaletPrize(pl.num1, pl.num2, qty, winObj, pCfg);
+              if (evalRes.totalPrize > 0 && evalRes.matchedRule) {
+                grossPrize += evalRes.totalPrize;
+                const comboStr = pl.numbers || `${String(pl.num1).padStart(2, '0')}-${String(pl.num2).padStart(2, '0')}`;
+                winCombos.push(comboStr);
+                descParts.push(`${comboStr} (${evalRes.matchedRule} x${qty})`);
+              }
+            });
+            if (grossPrize > 0) {
+              const paidRec = payByTicket.get(pt.id);
+              const alreadyPaid = paidRec?.amount || 0;
+              computed.push({
+                ticket_id: pt.id,
+                ticket_number: pt.ticket_number,
+                vendor_id: pt.vendor_id,
+                client_name: formatPaletClientDisplay(pt.client_name, pt.client_identifier, pt.id, pt.ticket_number),
+                client_identifier: pt.client_identifier,
+                draw_id: pt.draw_id,
+                draw_name: pt.draw_name ?? null,
+                ticket_date: pt.date,
+                status: pt.status,
+                winning_number: winRaw,
+                winning_numbers: winCombos.join(', '),
+                description: descParts.join(' | '),
+                gross_prize: grossPrize,
+                already_paid: alreadyPaid,
+                remaining_prize: Math.max(0, grossPrize - alreadyPaid),
+                paid_by: paidRec?.paid_by || null,
+                paid_at: paidRec?.created_at || null,
+              });
+            }
+          });
+          paletWinners = computed;
+        }
+
+        const winnerTicketIds = new Set(paletWinners.map((w) => w.ticket_id));
+        const winnersTotalPrize = paletWinners.reduce((s, w) => s + (Number(w.gross_prize) || 0), 0);
+        const winnersPaid = paletWinners.reduce((s, w) => s + (Number(w.already_paid) || 0), 0);
+        const winnersPending = paletWinners.reduce((s, w) => s + (Number(w.remaining_prize) || 0), 0);
+        const priorDaysPaidToday = paletPayRows
+          .filter((po) => !winnerTicketIds.has(po.ticket_id))
+          .reduce((s, po) => s + (Number(po.amount) || 0), 0);
+
         const pComms = pSales * ((pCfg.vendorCommissionPct ?? 0) / 100);
-        const pPremios = paletPayRows.reduce((s, po) => s + (Number(po.amount) || 0), 0);
+        const pPremiosPagados = winnersPaid + priorDaysPaidToday;
+        const pPremiosPorPagar = winnersPending;
+        const pPremios = winnersTotalPrize + priorDaysPaidToday;
         const pNeto = pSales - pComms - pPremios;
+
         paletStats = {
           ventas: pSales,
           premios: pPremios,
+          premiosPagados: pPremiosPagados,
+          premiosPorPagar: pPremiosPorPagar,
           comisiones: pComms,
           neto: pNeto,
           tickets: pTks,
           units: pUnits,
           payoutRatio: pSales > 0 ? (pPremios / pSales) * 100 : 0,
+          winners: paletWinners,
         };
       }
 

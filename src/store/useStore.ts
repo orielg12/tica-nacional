@@ -41,6 +41,9 @@ export interface User {
   parentAdminId?: string;
   allowManageLotteries?: boolean;
   allowPaletAdmin?: boolean;
+  allowTemplates?: boolean;
+  allowForecasts?: boolean;
+  allowRisk?: boolean;
   commission: number;
   status: 'Activo' | 'Inactivo';
   username: string;
@@ -107,7 +110,7 @@ interface State {
   fetchUsers: () => Promise<void>;
   addUser: (user: Omit<User, 'id'>) => Promise<boolean>;
   deleteUser: (id: string | number) => Promise<boolean>;
-  editUser: (id: string | number, newName: string, newCommission: number, newStatus: 'Activo' | 'Inactivo', newUsername: string, newPassword?: string, newSaleModeAccess?: '0.20' | '0.25' | 'Ambos', allowPalet?: boolean, allowGranjita?: boolean, isSubAdmin?: boolean, parentAdminId?: string, allowManageLotteries?: boolean, allowPaletAdmin?: boolean) => Promise<boolean>;
+  editUser: (id: string | number, newName: string, newCommission: number, newStatus: 'Activo' | 'Inactivo', newUsername: string, newPassword?: string, newSaleModeAccess?: '0.20' | '0.25' | 'Ambos', allowPalet?: boolean, allowGranjita?: boolean, isSubAdmin?: boolean, parentAdminId?: string, allowManageLotteries?: boolean, allowPaletAdmin?: boolean, allowTemplates?: boolean, allowForecasts?: boolean, allowRisk?: boolean) => Promise<boolean>;
   
   fetchLotteries: () => Promise<void>;
   toggleMasterLottery: (id: string) => Promise<void>;
@@ -322,6 +325,9 @@ export const useStore = create<State>()(
                const lotteryPart = parts.find((p: string) => p === 'lotteries_on' || p === 'lotteries_off');
                const allowManageLotteries = lotteryPart ? lotteryPart === 'lotteries_on' : (d.role === 'admin' && !isSubAdmin);
                const allowPaletAdmin = (d.role === 'admin' && !isSubAdmin) || parts.includes('palet_admin_on');
+               const allowTemplates = (d.role === 'admin' && !isSubAdmin) || parts.includes('templates_on');
+               const allowForecasts = (d.role === 'admin' && !isSubAdmin) || parts.includes('forecasts_on');
+               const allowRisk = (d.role === 'admin' && !isSubAdmin) || parts.includes('risk_on');
 
                return {
                   id: d.id,
@@ -333,6 +339,9 @@ export const useStore = create<State>()(
                   parentAdminId,
                   allowManageLotteries,
                   allowPaletAdmin,
+                  allowTemplates,
+                  allowForecasts,
+                  allowRisk,
                   role: d.role === 'admin' ? 'Admin' : 'Vendedor',
                   commission: parseFloat(d.commission) || 0,
                   status: d.status === 'inactive' || d.status === 'Inactivo' ? 'Inactivo' : 'Activo',
@@ -343,7 +352,7 @@ export const useStore = create<State>()(
 
             if (mappedUsers.length === 0) {
                set({ users: [
-                 { id: 0, name: 'Administrador', role: 'Admin', isSubAdmin: false, allowManageLotteries: true, commission: 0, status: 'Activo', username: 'admin', password: '123', saleModeAccess: 'Ambos', allowPalet: true, allowGranjita: true }
+                 { id: 0, name: 'Administrador', role: 'Admin', isSubAdmin: false, allowManageLotteries: true, allowPaletAdmin: true, allowTemplates: true, allowForecasts: true, allowRisk: true, commission: 0, status: 'Activo', username: 'admin', password: '123', saleModeAccess: 'Ambos', allowPalet: true, allowGranjita: true }
                ]});
             } else {
                set({ users: mappedUsers });
@@ -386,7 +395,10 @@ export const useStore = create<State>()(
          const lotteryTag = user.allowManageLotteries === true ? 'lotteries_on' : 'lotteries_off';
          const subAdminTag = user.isSubAdmin ? 'type_subadmin' : (user.role === 'Admin' ? 'type_admin' : 'type_vendor');
          const paletAdminTag = user.allowPaletAdmin === true ? 'palet_admin_on' : 'palet_admin_off';
-         const encodedName = `${user.name}||${user.saleModeAccess || 'Ambos'}||${paletTag}||${granjitaTag}||${parentTag}||${lotteryTag}||${subAdminTag}||${paletAdminTag}`;
+         const templatesTag = user.allowTemplates === true ? 'templates_on' : 'templates_off';
+         const forecastsTag = user.allowForecasts === true ? 'forecasts_on' : 'forecasts_off';
+         const riskTag = user.allowRisk === true ? 'risk_on' : 'risk_off';
+         const encodedName = `${user.name}||${user.saleModeAccess || 'Ambos'}||${paletTag}||${granjitaTag}||${parentTag}||${lotteryTag}||${subAdminTag}||${paletAdminTag}||${templatesTag}||${forecastsTag}||${riskTag}`;
          const { data, error } = await supabase.from('profiles').insert({
             name: encodedName,
             role: user.role === 'Admin' ? 'admin' : 'vendor',
@@ -413,14 +425,17 @@ export const useStore = create<State>()(
          return false;
       },
       
-      editUser: async (id: string | number, name: string, commission: number, status: 'Activo'|'Inactivo', username: string, password?: string, saleModeAccess?: '0.20'|'0.25'|'Ambos', allowPalet?: boolean, allowGranjita?: boolean, isSubAdmin?: boolean, parentAdminId?: string, allowManageLotteries?: boolean, allowPaletAdmin?: boolean) => {
+      editUser: async (id: string | number, name: string, commission: number, status: 'Activo'|'Inactivo', username: string, password?: string, saleModeAccess?: '0.20'|'0.25'|'Ambos', allowPalet?: boolean, allowGranjita?: boolean, isSubAdmin?: boolean, parentAdminId?: string, allowManageLotteries?: boolean, allowPaletAdmin?: boolean, allowTemplates?: boolean, allowForecasts?: boolean, allowRisk?: boolean) => {
          const paletTag = allowPalet !== false ? 'palet_on' : 'palet_off';
          const granjitaTag = allowGranjita !== false ? 'granjita_on' : 'granjita_off';
          const parentTag = `parent:${parentAdminId || 'none'}`;
          const lotteryTag = allowManageLotteries === true ? 'lotteries_on' : 'lotteries_off';
          const subAdminTag = isSubAdmin ? 'type_subadmin' : 'type_vendor';
          const paletAdminTag = allowPaletAdmin === true ? 'palet_admin_on' : 'palet_admin_off';
-         const encodedName = `${name}||${saleModeAccess || 'Ambos'}||${paletTag}||${granjitaTag}||${parentTag}||${lotteryTag}||${subAdminTag}||${paletAdminTag}`;
+         const templatesTag = allowTemplates === true ? 'templates_on' : 'templates_off';
+         const forecastsTag = allowForecasts === true ? 'forecasts_on' : 'forecasts_off';
+         const riskTag = allowRisk === true ? 'risk_on' : 'risk_off';
+         const encodedName = `${name}||${saleModeAccess || 'Ambos'}||${paletTag}||${granjitaTag}||${parentTag}||${lotteryTag}||${subAdminTag}||${paletAdminTag}||${templatesTag}||${forecastsTag}||${riskTag}`;
          const updateData: any = {
             name: encodedName,
             commission,
@@ -446,7 +461,10 @@ export const useStore = create<State>()(
                   isSubAdmin: isSubAdmin !== undefined ? isSubAdmin : u.isSubAdmin,
                   parentAdminId: parentAdminId !== undefined ? parentAdminId : u.parentAdminId,
                   allowManageLotteries: allowManageLotteries !== undefined ? allowManageLotteries : u.allowManageLotteries,
-                  allowPaletAdmin: allowPaletAdmin !== undefined ? allowPaletAdmin : u.allowPaletAdmin
+                  allowPaletAdmin: allowPaletAdmin !== undefined ? allowPaletAdmin : u.allowPaletAdmin,
+                  allowTemplates: allowTemplates !== undefined ? allowTemplates : u.allowTemplates,
+                  allowForecasts: allowForecasts !== undefined ? allowForecasts : u.allowForecasts,
+                  allowRisk: allowRisk !== undefined ? allowRisk : u.allowRisk
                } : u)
             }));
             return true;

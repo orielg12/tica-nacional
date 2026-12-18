@@ -135,19 +135,32 @@ function App() {
               <Route element={<ProtectedRoute allowedRoles={['Admin']} />}>
                 <Route path="/admin" element={<AdminLayout />}>
                   <Route index element={<AdminDashboard />} />
-                  <Route path="lotteries" element={<AdminLotteries />} />
-                  <Route path="risk" element={<AdminRisk />} />
                   <Route path="results" element={<AdminResults />} />
-                  <Route path="templates" element={<AdminTemplates />} />
-                  <Route path="forecasts" element={<ForecastsView />} />
                   <Route path="users" element={<AdminUsers />} />
                   <Route path="tickets" element={<AdminTickets />} />
                   <Route path="settlement" element={<AdminSettlement />} />
                   <Route path="reports" element={<AdminReports />} />
                   <Route path="manual-sale" element={<AdminManualSale />} />
-                  <Route path="partner" element={<AdminPartnerReports />} />
-                  <Route path="palets" element={<AdminPalets />} />
-                  <Route path="settings" element={<AdminSettings />} />
+
+                  <Route element={<ProtectedRoute allowedRoles={['Admin']} requirePermission="allowManageLotteries" />}>
+                    <Route path="lotteries" element={<AdminLotteries />} />
+                  </Route>
+                  <Route element={<ProtectedRoute allowedRoles={['Admin']} requirePermission="allowRisk" />}>
+                    <Route path="risk" element={<AdminRisk />} />
+                  </Route>
+                  <Route element={<ProtectedRoute allowedRoles={['Admin']} requirePermission="allowTemplates" />}>
+                    <Route path="templates" element={<AdminTemplates />} />
+                  </Route>
+                  <Route element={<ProtectedRoute allowedRoles={['Admin']} requirePermission="allowForecasts" />}>
+                    <Route path="forecasts" element={<ForecastsView />} />
+                  </Route>
+                  <Route element={<ProtectedRoute allowedRoles={['Admin']} requirePermission="allowPaletAdmin" />}>
+                    <Route path="palets" element={<AdminPalets />} />
+                  </Route>
+                  <Route element={<ProtectedRoute allowedRoles={['Admin']} requireSuperAdmin />}>
+                    <Route path="partner" element={<AdminPartnerReports />} />
+                    <Route path="settings" element={<AdminSettings />} />
+                  </Route>
                 </Route>
               </Route>
 

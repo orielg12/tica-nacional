@@ -97,18 +97,21 @@ export default function AdminLayout() {
   const isSuperAdmin = !currentUser?.isSubAdmin;
   const canManageLotteries = isSuperAdmin || currentUser?.allowManageLotteries === true;
   const canManageGlobalPalets = isSuperAdmin || currentUser?.allowPaletAdmin === true;
+  const canViewTemplates = isSuperAdmin || currentUser?.allowTemplates === true;
+  const canViewForecasts = isSuperAdmin || currentUser?.allowForecasts === true;
+  const canViewRisk = isSuperAdmin || currentUser?.allowRisk === true;
 
   const navLinks = [
     { group: 'PRINCIPAL', items: [
       { to: '/admin', label: 'Dashboard', icon: <LayoutDashboard size={18} />, exact: true },
       { to: '/admin/results', label: 'Resultados', icon: <Trophy size={18} /> },
-      { to: '/admin/templates', label: 'Plantillas y Reels 🎬', icon: <Film size={18} /> },
-      { to: '/admin/forecasts', label: 'Pronósticos', icon: <Sparkles size={18} /> },
+      ...(canViewTemplates ? [{ to: '/admin/templates', label: 'Plantillas y Reels 🎬', icon: <Film size={18} /> }] : []),
+      ...(canViewForecasts ? [{ to: '/admin/forecasts', label: 'Pronósticos', icon: <Sparkles size={18} /> }] : []),
     ]},
     { group: 'GESTIÓN', items: [
       { to: '/admin/tickets', label: 'Control de Tickets', icon: <Ticket size={18} /> },
       { to: '/admin/users', label: isSuperAdmin ? 'Usuarios / Sub-Admins' : 'Mis Vendedores', icon: <Users size={18} /> },
-      { to: '/admin/risk', label: 'Bancas (Respaldo)', icon: <Building size={18} /> },
+      ...(canViewRisk ? [{ to: '/admin/risk', label: 'Bancas (Respaldo)', icon: <Building size={18} /> }] : []),
       ...(canManageLotteries ? [{ to: '/admin/lotteries', label: 'Sorteos', icon: <Calendar size={18} /> }] : []),
     ]},
     ...(canManageGlobalPalets ? [{
@@ -119,7 +122,7 @@ export default function AdminLayout() {
     { group: 'FINANCIERO', items: [
       { to: '/admin/settlement', label: 'Cuadre por Vendedor', icon: <Calculator size={18} /> },
       { to: '/admin/reports', label: 'Reportes', icon: <FileText size={18} /> },
-      { to: '/admin/partner', label: 'Socio / Inversión', icon: <Handshake size={18} /> },
+      ...(isSuperAdmin ? [{ to: '/admin/partner', label: 'Socio / Inversión', icon: <Handshake size={18} /> }] : []),
       { to: '/admin/manual-sale', label: 'Venta Manual', icon: <Plus size={18} /> },
     ]},
     ...(isSuperAdmin ? [{
