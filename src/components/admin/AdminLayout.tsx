@@ -122,6 +122,7 @@ export default function AdminLayout() {
     { group: 'FINANCIERO', items: [
       { to: '/admin/settlement', label: 'Cuadre por Vendedor', icon: <Calculator size={18} /> },
       { to: '/admin/reports', label: 'Reportes', icon: <FileText size={18} /> },
+      ...(isSuperAdmin ? [{ to: '/admin/sub-admins', label: 'Sub-Admins (Cajas)', icon: <Users size={18} /> }] : []),
       ...(isSuperAdmin ? [{ to: '/admin/partner', label: 'Socio / Inversión', icon: <Handshake size={18} /> }] : []),
       { to: '/admin/manual-sale', label: 'Venta Manual', icon: <Plus size={18} /> },
     ]},

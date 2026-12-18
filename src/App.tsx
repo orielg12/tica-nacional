@@ -15,6 +15,7 @@ const AdminSettings = lazy(() => import('./pages/admin/Settings'));
 const AdminTickets = lazy(() => import('./pages/admin/TicketsManager'));
 const AdminManualSale = lazy(() => import('./pages/admin/ManualSale'));
 const AdminPartnerReports = lazy(() => import('./pages/admin/PartnerReports'));
+const AdminSubAdmins = lazy(() => import('./pages/admin/SubAdminsDashboard'));
 const AdminTemplates = lazy(() => import('./pages/admin/SocialTemplateGenerator'));
 const AdminPalets = lazy(() => import('./pages/admin/PaletsModule'));
 const AdminLayout = lazy(() => import('./components/admin/AdminLayout'));
@@ -158,6 +159,7 @@ function App() {
                     <Route path="palets" element={<AdminPalets />} />
                   </Route>
                   <Route element={<ProtectedRoute allowedRoles={['Admin']} requireSuperAdmin />}>
+                    <Route path="sub-admins" element={<AdminSubAdmins />} />
                     <Route path="partner" element={<AdminPartnerReports />} />
                     <Route path="settings" element={<AdminSettings />} />
                   </Route>

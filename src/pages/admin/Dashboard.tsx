@@ -7,6 +7,7 @@ import { supabase } from '../../utils/supabase';
 import { isGranjitaLottery } from '../../utils/lotteryRules';
 import { fetchPaletDraws, type PaletWinnerRecord } from '../../services/paletService';
 import { buildRealDrawTabName, formatPaletClientDisplay, type PaletDrawConfig } from '../../utils/paletRules';
+import { getSubAdminNetworkIds, isVendorInSet } from '../../utils/userScope';
 
 /** Devuelve color de fondo, texto y borde según los VILES acumulados en el número respecto al máximo */
 function getHotNumberStyle(viles: number, maxViles: number): { bg: string; border: string; textColor: string; badge: string } {
@@ -113,17 +114,23 @@ export default function Dashboard() {
   const fetchHotNumbers = async (isInitial = false) => {
     if (isInitial) setLoadingHotNumbers(true);
     try {
+      let allUsers = useStore.getState().users;
+      if (!allUsers || allUsers.length === 0) {
+        await store.fetchUsers();
+        allUsers = useStore.getState().users;
+      }
       const isSubAdmin = store.currentUser?.isSubAdmin;
       const isSuperAdmin = Boolean(store.currentUser && store.currentUser.role === 'Admin' && !store.currentUser.isSubAdmin);
       const subAdminVendors = isSubAdmin
-        ? store.users.filter(u => u.parentAdminId === store.currentUser?.username && u.status === 'Activo')
+        ? allUsers.filter(u => u.parentAdminId === store.currentUser?.username && u.status === 'Activo')
         : [];
       const subAdminVendorIds = isSubAdmin
-        ? store.users
+        ? allUsers
             .filter(u => u.parentAdminId === store.currentUser?.username)
             .map(u => u.username)
             .concat(store.currentUser?.username || '')
         : null;
+      const excludedSubAdminIds = !isSubAdmin ? getSubAdminNetworkIds(allUsers) : new Set<string>();
 
       const allowGranjitaForUser = isSuperAdmin
         ? true
@@ -187,6 +194,8 @@ export default function Dashboard() {
         if (!ticketObj || ticketObj?.status === 'cancelled') return false;
         if (isSubAdmin && subAdminVendorIds && subAdminVendorIds.length > 0) {
           if (!subAdminVendorIds.includes(ticketObj?.vendor_id)) return false;
+        } else if (!isSubAdmin && excludedSubAdminIds.size > 0) {
+          if (isVendorInSet(ticketObj?.vendor_id, excludedSubAdminIds)) return false;
         }
         // Verificación estricta de fecha local para evitar que jugadas nocturnas de ayer con UTC del día siguiente o desfases se cuelen
         const ticketDate = ticketObj?.created_at ? getLocalISODate(new Date(ticketObj.created_at)) : (tn.created_at ? getLocalISODate(new Date(tn.created_at)) : null);
@@ -345,7 +354,7 @@ export default function Dashboard() {
       clearInterval(timer);
       supabase.removeChannel(channel);
     };
-  }, [activeDate, granjitaFilter]); // refetch se accede via refetchRef — estable, sin re-registrar canales
+  }, [activeDate, granjitaFilter, store.users.length]); // refetch se accede via refetchRef — estable, sin re-registrar canales
 
   const getDayNameFromDateStr = (dateStr: string) => {
     if (!dateStr) return '';
@@ -427,10 +436,11 @@ export default function Dashboard() {
       }).length
     : 0;
 
+  const excludedSubAdminIds = !isSubAdmin ? getSubAdminNetworkIds(store.users) : new Set<string>();
   const activeVendorsCount = store.users.filter(u => {
     if (u.status !== 'Activo' || u.role !== 'Vendedor') return false;
     if (isSubAdmin) return u.parentAdminId === store.currentUser?.username;
-    return true;
+    return !isVendorInSet(u.username, excludedSubAdminIds);
   }).length;
 
   const chartData = chartView === 'weekly' ? metrics.weeklySales : metrics.monthlySales;

@@ -5,6 +5,7 @@ import { useStore } from '../store/useStore';
 import { isGranjitaLottery } from '../utils/lotteryRules';
 import { fetchPaletPayoutsScoped, fetchPaletSettings, fetchPaletTickets, fetchPendingPaletWinners, type PaletWinnerRecord } from '../services/paletService';
 import { DEFAULT_PALET_SETTINGS, evaluatePaletPrize, formatPaletClientDisplay, type PaletTicketRecord } from '../utils/paletRules';
+import { getSubAdminNetworkIds, isVendorInSet } from '../utils/userScope';
 
 export interface WeeklySales {
   day: string;
@@ -123,6 +124,7 @@ export function useDashboardData(
     palets: emptyPaletStats
   });
   const [loading, setLoading] = useState(true);
+  const usersCount = useStore((s) => s.users.length);
 
   // Debounce ref compartido: colapsa N eventos rápidos en una sola llamada
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -143,7 +145,7 @@ export function useDashboardData(
       const isSubAdmin = currentUser?.isSubAdmin;
 
       let users = storeState.users;
-      if (isSubAdmin && (!users || users.length === 0)) {
+      if (!users || users.length === 0) {
         await storeState.fetchUsers();
         users = useStore.getState().users;
       }
@@ -154,6 +156,7 @@ export function useDashboardData(
             .map(u => u.username)
             .concat(currentUser?.username || '')
         : null;
+      const excludedSubAdminIds = !isSubAdmin ? getSubAdminNetworkIds(users || []) : new Set<string>();
 
       // 1. Gross Sales (Tickets de últimos 30 días para el gráfico mensual)
       let query = supabase
@@ -165,9 +168,20 @@ export function useDashboardData(
         query = query.in('vendor_id', subAdminVendorIds);
       }
 
-      const { data: ticketsData, error: ticketsErr } = await query;
+      const { data: rawTicketsData, error: ticketsErr } = await query;
 
       if (ticketsErr) throw ticketsErr;
+
+      const excludedTicketIdSet = new Set<string>();
+      const ticketsData = !isSubAdmin && excludedSubAdminIds.size > 0
+        ? (rawTicketsData || []).filter(t => {
+            if (isVendorInSet(t.vendor_id, excludedSubAdminIds)) {
+              excludedTicketIdSet.add(t.id);
+              return false;
+            }
+            return true;
+          })
+        : (rawTicketsData || []);
 
       // Mapear tickets para identificar si corresponden a La Granjita
       const ticketGranjitaMap: Record<string, boolean> = {};
@@ -214,7 +228,16 @@ export function useDashboardData(
         }
       }
 
-      const { data: payoutsData } = await payoutsQuery;
+      const { data: rawPayoutsData } = await payoutsQuery;
+      const payoutsData = !isSubAdmin && excludedSubAdminIds.size > 0
+        ? (rawPayoutsData || []).filter(p => {
+            if (p.ticket_id && excludedTicketIdSet.has(p.ticket_id)) return false;
+            if (isVendorInSet(p.paid_by, excludedSubAdminIds) && (!p.ticket_id || !ticketsData.some(t => t.id === p.ticket_id))) {
+              return false;
+            }
+            return true;
+          })
+        : rawPayoutsData;
 
       // Generar Monthly Sales (Últimos 30 días secuenciales)
       const monthMap: Record<string, { sales: number, payouts: number, covers: number, reimb: number }> = {};
@@ -488,12 +511,22 @@ export function useDashboardData(
       const panamaDayStr = selectedDateStr || getPanamaLocalISODate();
       let paletStats: PaletDashboardStats = { ...emptyPaletStats };
       if (currentUser && currentUser.username && currentUser.password) {
-        const [paletRows, pCfg, paletPayRows, rpcWinners] = await Promise.all([
+        const [rawPaletRows, pCfg, rawPaletPayRows, rpcWinners] = await Promise.all([
           fetchPaletTickets({ startDate: panamaDayStr, endDate: panamaDayStr }).catch(() => [] as PaletTicketRecord[]),
           fetchPaletSettings().catch(() => DEFAULT_PALET_SETTINGS),
           fetchPaletPayoutsScoped({ startDate: panamaDayStr, endDate: panamaDayStr, dateMode: 'paid_date' }).catch(() => []),
           fetchPendingPaletWinners(panamaDayStr, true).catch(() => null as PaletWinnerRecord[] | null),
         ]);
+
+        const paletRows = !isSubAdmin && excludedSubAdminIds.size > 0
+          ? rawPaletRows.filter((pt) => !isVendorInSet(pt.vendor_id, excludedSubAdminIds))
+          : rawPaletRows;
+        const paletPayRows = !isSubAdmin && excludedSubAdminIds.size > 0
+          ? rawPaletPayRows.filter((po) => !isVendorInSet(po.ticket_vendor_id || po.paid_by, excludedSubAdminIds))
+          : rawPaletPayRows;
+        const scopedRpcWinners = Array.isArray(rpcWinners) && !isSubAdmin && excludedSubAdminIds.size > 0
+          ? rpcWinners.filter((w) => !isVendorInSet(w.vendor_id, excludedSubAdminIds))
+          : rpcWinners;
 
         let pSales = 0;
         let pTks = 0;
@@ -509,9 +542,9 @@ export function useDashboardData(
           pSales += units * 1.00;
         });
 
-        let paletWinners: PaletWinnerRecord[] = Array.isArray(rpcWinners) ? rpcWinners : [];
+        let paletWinners: PaletWinnerRecord[] = Array.isArray(scopedRpcWinners) ? scopedRpcWinners : [];
         // Fallback para sub-admins sin allowPaletAdmin: evaluar localmente sus propios tickets contra results del día
-        if (rpcWinners === null && paletRows.length > 0) {
+        if (scopedRpcWinners === null && paletRows.length > 0) {
           const { data: dayResults } = await supabase
             .from('results')
             .select('draw_id, winning_number')
@@ -636,7 +669,7 @@ export function useDashboardData(
     } finally {
       if (loading) setLoading(false);
     }
-  }, [selectedDateStr, granjitaFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedDateStr, granjitaFilter, usersCount]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Dispara fetchMetrics una sola vez por ráfaga de eventos Realtime
   const debouncedFetch = useCallback(() => {
